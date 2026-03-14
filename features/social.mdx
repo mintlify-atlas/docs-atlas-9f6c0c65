@@ -1,0 +1,481 @@
+---
+title: Social Features
+description: Follow friends, browse activity feeds, sync contacts, and discover people who share your taste in TV
+---
+
+## Overview
+
+Plotlist combines personal tracking with social discovery. Users can follow friends, see what they're watching, discover connections through privacy-preserving contact sync, and interact through likes and comments.
+
+<CardGroup cols={2}>
+  <Card title="Follow System" icon="user-plus">
+    Follow/unfollow with optimistic UI updates
+  </Card>
+  <Card title="Activity Feed" icon="rss">
+    Real-time feed of reviews and watch logs from people you follow
+  </Card>
+  <Card title="Contact Sync" icon="address-book">
+    Privacy-preserving contact matching with hashed phone numbers
+  </Card>
+  <Card title="User Profiles" icon="id-card">
+    Public profiles with reviews, lists, stats, and privacy controls
+  </Card>
+</CardGroup>
+
+## Follow System
+
+### Following Users
+
+The follow system uses a simple follower/followee relationship:
+
+```typescript
+// From convex/follows.ts
+export const follow = mutation({
+  args: { userIdToFollow: v.id("users") },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `follow:${user._id}`, 30, 60_000);
+    
+    // Prevent self-follows
+    if (user._id === args.userIdToFollow) return;
+
+    // Check for existing follow relationship
+    const existing = await ctx.db
+      .query("follows")
+      .withIndex("by_pair", (q) =>
+        q.eq("followerId", user._id).eq("followeeId", args.userIdToFollow)
+      )
+      .unique();
+
+    if (existing) return existing._id;
+
+    // Create follow record
+    const followId = await ctx.db.insert("follows", {
+      followerId: user._id,
+      followeeId: args.userIdToFollow,
+      createdAt: Date.now(),
+    });
+
+    // Update denormalized counts
+    await Promise.all([
+      ctx.db.patch(user._id, {
+        countsFollowing: (user.countsFollowing ?? 0) + 1,
+      }),
+      ctx.db.patch(followee._id, {
+        countsFollowers: (followee.countsFollowers ?? 0) + 1,
+      }),
+    ]);
+
+    return followId;
+  },
+});
+```
+
+<Note>
+Follows are rate-limited to 30 actions per minute to prevent abuse.
+</Note>
+
+### Unfollowing
+
+```typescript
+export const unfollow = mutation({
+  args: { userIdToUnfollow: v.id("users") },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("follows")
+      .withIndex("by_pair", (q) =>
+        q.eq("followerId", user._id).eq("followeeId", args.userIdToUnfollow)
+      )
+      .unique();
+      
+    if (!existing) return;
+    
+    await ctx.db.delete(existing._id);
+
+    // Decrement counts
+    await Promise.all([
+      ctx.db.patch(user._id, {
+        countsFollowing: Math.max(0, (user.countsFollowing ?? 0) - 1),
+      }),
+      ctx.db.patch(followee._id, {
+        countsFollowers: Math.max(0, (followee.countsFollowers ?? 0) - 1),
+      }),
+    ]);
+  },
+});
+```
+
+## Activity Feed
+
+The feed shows reviews and watch logs from followed users:
+
+### Feed Item Distribution
+
+When a user creates a review or logs an episode, feed items are distributed to all followers:
+
+```typescript
+// From convex/episodeProgress.ts (watch log creation)
+const logId = await ctx.db.insert("watchLogs", {
+  userId: user._id,
+  showId: args.showId,
+  watchedAt: now,
+  seasonNumber: args.seasonNumber,
+  episodeNumber: args.episodeNumber,
+  episodeTitle: args.episodeTitle,
+});
+
+// Get all followers
+const followers = await ctx.db
+  .query("follows")
+  .withIndex("by_followee_createdAt", (q) => q.eq("followeeId", user._id))
+  .collect();
+
+const followerIds = followers.slice(0, 500).map((f) => f.followerId);
+const feedOwners = [user._id, ...followerIds];
+
+// Create feed items for user + all followers
+await Promise.all(
+  feedOwners.map((ownerId) =>
+    ctx.db.insert("feedItems", {
+      ownerId,
+      actorId: user._id,
+      type: "log",
+      targetId: logId,
+      showId: args.showId,
+      timestamp: now,
+      createdAt: now,
+    })
+  )
+);
+```
+
+### Feed Hydration
+
+The feed query hydrates item references with full user/show data:
+
+```typescript
+// From convex/feed.ts
+export const listForUser = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    
+    // Paginate feed items by timestamp
+    const page = await ctx.db
+      .query("feedItems")
+      .withIndex("by_owner_timestamp", (q) => q.eq("ownerId", user._id))
+      .order("desc")
+      .paginate(args.paginationOpts);
+
+    // Hydrate with actors, shows, reviews
+    const hydrated = await hydrateFeed(ctx, page.page);
+    return { ...page, page: hydrated };
+  },
+});
+
+async function hydrateFeed(ctx, items) {
+  // Collect unique actor and show IDs
+  const actorIds = new Set(items.map((item) => item.actorId));
+  const showIds = new Set(items.map((item) => item.showId));
+
+  // Batch load
+  const [actors, shows] = await Promise.all([
+    Promise.all(Array.from(actorIds).map((id) => ctx.db.get(id))),
+    Promise.all(Array.from(showIds).map((id) => ctx.db.get(id))),
+  ]);
+
+  // Build maps
+  const actorMap = new Map(actors.filter(Boolean).map((u) => [u._id, u]));
+  const showMap = new Map(shows.filter(Boolean).map((s) => [s._id, s]));
+
+  // Hydrate reviews
+  return Promise.all(
+    items.map(async (item) => {
+      if (item.type === "review") {
+        const review = await ctx.db.get(item.targetId);
+        return {
+          type: "review",
+          timestamp: item.timestamp,
+          review,
+          user: actorMap.get(item.actorId),
+          show: showMap.get(item.showId),
+        };
+      }
+      // ... handle other types
+    })
+  );
+}
+```
+
+<Tabs>
+  <Tab title="Review Items">
+    Show user's rating, review text, spoiler tags, and like/comment counts
+  </Tab>
+  <Tab title="Watch Log Items">
+    Display episode watched (e.g., "watched S3E7 of Breaking Bad")
+  </Tab>
+  <Tab title="List Items">
+    Show when users create or update public lists
+  </Tab>
+</Tabs>
+
+## Contact Sync
+
+Plotlist uses **privacy-preserving contact sync** with hashed phone numbers:
+
+### How It Works
+
+<Steps>
+  <Step title="User grants permissions">
+    App requests contact access on iOS/Android
+  </Step>
+  <Step title="Normalize phone numbers">
+    Strip formatting and convert to E.164 format
+  </Step>
+  <Step title="Hash phone numbers">
+    Use HMAC-SHA256 with server-side secret (never store raw numbers)
+  </Step>
+  <Step title="Match hashes">
+    Server matches contact hashes against user `phoneHash` field
+  </Step>
+  <Step title="Store matches">
+    Save matched user IDs and display names only
+  </Step>
+</Steps>
+
+```typescript
+// From convex/contacts.ts
+export const syncSnapshot = action({
+  args: {
+    entries: v.array(v.object({
+      sourceRecordId: v.optional(v.string()),
+      displayName: v.optional(v.string()),
+      phone: v.string(),
+    })),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    await ctx.runMutation(internal.rateLimit.enforce, {
+      key: `contacts-sync:${userId}`,
+      limit: 6,
+      windowMs: 10 * 60 * 1000,
+    });
+
+    // Deduplicate and hash contacts
+    const deduped = new Map();
+    for (const entry of args.entries.slice(0, 2000)) {
+      const normalizedPhone = normalizePhoneNumber(entry.phone);
+      if (!normalizedPhone) continue;
+      
+      const contactHash = await hashPhoneNumber(normalizedPhone);
+      if (!deduped.has(contactHash)) {
+        deduped.set(contactHash, {
+          displayName: entry.displayName?.trim() || "Unknown contact",
+          contactHash,
+        });
+      }
+    }
+
+    // Match against registered users
+    const matches = await ctx.runQuery(internal.contacts.findUsersByPhoneHashes, {
+      hashes: Array.from(deduped.values()).map((e) => e.contactHash),
+    });
+
+    const matchMap = new Map(matches.map((m) => [m.hash, m.userId]));
+
+    // Store matched entries (exclude self-matches)
+    const nextEntries = Array.from(deduped.values()).map((entry) => ({
+      ...entry,
+      matchedUserId:
+        matchMap.get(entry.contactHash) === userId
+          ? undefined
+          : matchMap.get(entry.contactHash),
+    }));
+
+    await ctx.runMutation(internal.contacts.replaceSnapshot, {
+      ownerId: userId,
+      syncedAt: Date.now(),
+      entries: nextEntries,
+    });
+
+    return {
+      totalCount: nextEntries.length,
+      matchedCount: nextEntries.filter((e) => e.matchedUserId).length,
+      inviteCount: nextEntries.filter((e) => !e.matchedUserId).length,
+    };
+  },
+});
+```
+
+### SMS Invites
+
+Users can invite non-matched contacts:
+
+```typescript
+export const sendInvite = mutation({
+  args: { entryId: v.id("contactSyncEntries") },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `contact-invite:${user._id}`, 10, 60 * 60 * 1000);
+
+    const entry = await ctx.db.get(args.entryId);
+    if (!entry || entry.ownerId !== user._id || entry.matchedUserId) {
+      throw new Error("This contact is no longer available to invite");
+    }
+
+    // Mark as invited (client handles SMS send)
+    await ctx.db.patch(entry._id, {
+      invitedAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    return { success: true };
+  },
+});
+```
+
+<Warning>
+Raw phone numbers are **never stored** in the database. Only hashed values and display names are persisted.
+</Warning>
+
+## User Profiles
+
+Public profiles display:
+
+- Avatar, username, bio
+- Follower/following counts
+- Watch stats (total shows, episodes watched)
+- Public reviews
+- Public lists
+- Favorites (if visibility allows)
+- Currently watching (if visibility allows)
+- Watchlist (if visibility allows)
+
+### Privacy Controls
+
+Users can control visibility of profile sections:
+
+```typescript
+// From convex/profileVisibility.ts
+type VisibilitySetting = "public" | "followers" | "mutuals" | "private";
+
+function canViewerSeeSection(args: {
+  ownerId: Id<"users">;
+  viewerId: Id<"users"> | null;
+  visibility: VisibilitySetting;
+  ownerFollowsViewer: boolean;
+}) {
+  if (args.ownerId === args.viewerId) return true; // Owner can always see
+  if (args.visibility === "public") return true;
+  if (!args.viewerId) return false; // Not logged in
+
+  if (args.visibility === "private") return false;
+  
+  // Check follower relationships for "followers" and "mutuals"
+  const viewerFollowsOwner = await ctx.db
+    .query("follows")
+    .withIndex("by_pair", (q) =>
+      q.eq("followerId", args.viewerId).eq("followeeId", args.ownerId)
+    )
+    .unique();
+
+  if (args.visibility === "followers" && viewerFollowsOwner) return true;
+  if (args.visibility === "mutuals" && viewerFollowsOwner && args.ownerFollowsViewer) {
+    return true;
+  }
+
+  return false;
+}
+```
+
+<Info>
+Visibility settings apply to favorites, currently watching, and watchlist sections. Reviews and public lists are always visible.
+</Info>
+
+## Likes & Comments
+
+Users can like and comment on reviews, logs, and lists:
+
+```typescript
+// From convex/likes.ts
+export const toggle = mutation({
+  args: {
+    targetId: v.id("reviews"), // or "lists", "watchLogs"
+    targetType: v.union(v.literal("review"), v.literal("list"), v.literal("log")),
+  },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `like:${user._id}`, 60, 60_000);
+
+    const existing = await ctx.db
+      .query("likes")
+      .withIndex("by_user_target", (q) =>
+        q.eq("userId", user._id)
+         .eq("targetId", args.targetId)
+         .eq("targetType", args.targetType)
+      )
+      .unique();
+
+    if (existing) {
+      await ctx.db.delete(existing._id);
+      return { liked: false };
+    }
+
+    await ctx.db.insert("likes", {
+      userId: user._id,
+      targetId: args.targetId,
+      targetType: args.targetType,
+      createdAt: Date.now(),
+    });
+
+    return { liked: true };
+  },
+});
+```
+
+## Key UI Screens
+
+<CardGroup cols={2}>
+  <Card title="Home Feed" icon="house">
+    `/app/(tabs)/home.tsx` - Activity feed from followed users
+  </Card>
+  <Card title="Profile Screen" icon="user">
+    `/app/profile/[id].tsx` - User profile with stats, reviews, lists
+  </Card>
+  <Card title="Followers/Following" icon="users">
+    `/app/followers/[id].tsx`, `/app/following/[id].tsx` - Social graphs
+  </Card>
+  <Card title="Contact Sync" icon="address-book">
+    `/components/ContactsSyncCard.tsx` - Sync prompt and match list
+  </Card>
+</CardGroup>
+
+## Schema
+
+```typescript
+// follows table
+{
+  followerId: Id<"users">,
+  followeeId: Id<"users">,
+  createdAt: number,
+}
+
+// feedItems table
+{
+  ownerId: Id<"users">,
+  actorId: Id<"users">,
+  type: "review" | "log" | "list",
+  targetId: Id<"reviews"> | Id<"watchLogs"> | Id<"lists">,
+  showId: Id<"shows">,
+  timestamp: number,
+}
+
+// contactSyncEntries table
+{
+  ownerId: Id<"users">,
+  displayName: string,
+  contactHash: string,  // Hashed phone number
+  matchedUserId?: Id<"users">,
+  invitedAt?: number,
+}
+```

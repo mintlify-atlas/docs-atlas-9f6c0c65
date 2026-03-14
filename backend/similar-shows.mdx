@@ -1,0 +1,504 @@
+---
+title: "Similar Shows"
+description: "Find similar TV shows using vector embeddings and genre-aware scoring"
+---
+
+## Overview
+
+The similar shows system uses AI embeddings to find TV shows with similar themes, tone, and style. It combines vector similarity search with genre overlap and rating signals to produce high-quality recommendations.
+
+## Core Algorithm
+
+Finding similar shows involves:
+
+1. **Vector search** - Find shows with similar embeddings
+2. **Genre boosting** - Prioritize shows with overlapping genres
+3. **Quality filtering** - Boost highly-rated shows
+4. **Deduplication** - Exclude the seed show itself
+
+### Implementation
+
+```typescript
+export const getSimilarShows = action({
+  args: {
+    showId: v.id("shows"),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const show = await ctx.runQuery(api.shows.get, { showId: args.showId });
+    if (!show) {
+      return [];
+    }
+
+    // Ensure show has an embedding
+    let seedEmbedding = await ctx.runQuery(internal.embeddings.getEmbeddingByShowId, {
+      showId: args.showId,
+    });
+    if (!seedEmbedding) {
+      seedEmbedding = await ctx.runAction(internal.embeddings.ensureShowEmbedding, {
+        showId: args.showId,
+      });
+    }
+    if (!seedEmbedding) {
+      return [];
+    }
+
+    const limit = Math.min(args.limit ?? 10, 20);
+    
+    // Vector search for similar shows
+    const results = await ctx.vectorSearch("showEmbeddings", "by_similarity_embedding", {
+      vector: seedEmbedding.similarityEmbedding,
+      limit: Math.min(limit * 4, 48),
+      filter: (q) => q.eq("embeddingVersion", EMBEDDING_VERSION),
+    });
+
+    // Fetch embedding and show data
+    const embeddings = await ctx.runQuery(internal.embeddings.getEmbeddingsByIds, {
+      embeddingIds: results.map((result) => result._id),
+    });
+    const embeddingById = new Map(embeddings.map((embedding) => [embedding._id, embedding]));
+    const shows = await ctx.runQuery(internal.embeddings.getShowsByIds, {
+      showIds: embeddings.map((embedding) => embedding.showId),
+    });
+    const showById = new Map(shows.map((item) => [item._id, item]));
+
+    // Score and rank candidates
+    return results
+      .map((result) => {
+        const embedding = embeddingById.get(result._id);
+        const candidate = embedding ? showById.get(embedding.showId) : null;
+        if (!candidate || candidate._id === show._id) {
+          return null;
+        }
+
+        // Apply bonuses
+        const genreBonus = overlapRatio(show.genreIds, candidate.genreIds) * 0.12;
+        const ratingBonus = Math.min((candidate.tmdbVoteAverage ?? 0) / 100, 0.08);
+
+        return {
+          _score: result._score + genreBonus + ratingBonus,
+          sharedGenres: mapGenreIdsToNames(candidate.genreIds)
+            .filter((genre) => mapGenreIdsToNames(show.genreIds).includes(genre))
+            .slice(0, 2),
+          show: candidate,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      .sort((left, right) => right._score - left._score)
+      .slice(0, limit)
+      .map((item) => ({
+        showId: item.show._id,
+        title: item.show.title,
+        year: item.show.year,
+        posterUrl: item.show.posterUrl,
+        overview: item.show.overview,
+        sharedGenres: item.sharedGenres,
+        score: item._score,
+      }));
+  },
+});
+```
+
+From `convex/embeddings.ts:1266-1337`
+
+## Vector Search
+
+The system uses Convex's native vector search on the similarity embedding:
+
+```typescript
+const results = await ctx.vectorSearch("showEmbeddings", "by_similarity_embedding", {
+  vector: seedEmbedding.similarityEmbedding,
+  limit: Math.min(limit * 4, 48),
+  filter: (q) => q.eq("embeddingVersion", EMBEDDING_VERSION),
+});
+```
+
+From `convex/embeddings.ts:1290-1294`
+
+<Info>
+Requesting 4x the desired limit allows filtering and re-ranking while still returning enough results.
+</Info>
+
+### Similarity Embeddings
+
+The `similarityEmbedding` field is optimized for comparing shows:
+
+```typescript
+const [similarityEmbedding, retrievalEmbedding] = await Promise.all([
+  batchEmbedTexts({
+    taskType: "SEMANTIC_SIMILARITY",
+    texts: [{ text: inputText }],
+  }).then((embeddings) => embeddings[0]),
+  batchEmbedTexts({
+    taskType: "RETRIEVAL_DOCUMENT",
+    texts: [{ text: inputText, title: show.title }],
+  }).then((embeddings) => embeddings[0]),
+]);
+```
+
+From `convex/embeddings.ts:874-883`
+
+The `SEMANTIC_SIMILARITY` task type tells Gemini to optimize for comparison operations.
+
+## Scoring Algorithm
+
+The final score combines multiple signals:
+
+```typescript
+const genreBonus = overlapRatio(show.genreIds, candidate.genreIds) * 0.12;
+const ratingBonus = Math.min((candidate.tmdbVoteAverage ?? 0) / 100, 0.08);
+
+return {
+  _score: result._score + genreBonus + ratingBonus,
+  sharedGenres: mapGenreIdsToNames(candidate.genreIds)
+    .filter((genre) => mapGenreIdsToNames(show.genreIds).includes(genre))
+    .slice(0, 2),
+  show: candidate,
+};
+```
+
+From `convex/embeddings.ts:1314-1323`
+
+### Score Components
+
+| Component | Weight | Purpose |
+|-----------|--------|----------|
+| Vector similarity | Base score | Semantic similarity from embeddings |
+| Genre overlap | +12% max | Boost shows with shared genres |
+| TMDB rating | +8% max | Prioritize quality shows |
+
+### Genre Overlap
+
+The overlap ratio measures shared genres:
+
+```typescript
+export function overlapRatio(left: number[] | undefined, right: number[] | undefined) {
+  const leftSet = new Set(left ?? []);
+  const rightSet = new Set(right ?? []);
+  if (!leftSet.size || !rightSet.size) {
+    return 0;
+  }
+
+  let shared = 0;
+  for (const value of leftSet) {
+    if (rightSet.has(value)) {
+      shared += 1;
+    }
+  }
+
+  return shared / Math.max(leftSet.size, rightSet.size);
+}
+```
+
+From `convex/embeddingUtils.ts:176-191`
+
+<Tip>
+The denominator uses `Math.max()` rather than the union size, which helps when comparing shows with different numbers of genres.
+</Tip>
+
+## Shared Genres
+
+The response includes genres that both shows have in common:
+
+```typescript
+sharedGenres: mapGenreIdsToNames(candidate.genreIds)
+  .filter((genre) => mapGenreIdsToNames(show.genreIds).includes(genre))
+  .slice(0, 2),
+```
+
+From `convex/embeddings.ts:1318-1320`
+
+Genre IDs are mapped to human-readable names:
+
+```typescript
+const TMDB_TV_GENRE_NAMES: Record<number, string> = {
+  16: "Animation",
+  18: "Drama",
+  35: "Comedy",
+  37: "Western",
+  80: "Crime",
+  99: "Documentary",
+  9648: "Mystery",
+  10751: "Family",
+  10759: "Action & Adventure",
+  10762: "Kids",
+  10763: "News",
+  10764: "Reality",
+  10765: "Sci-Fi & Fantasy",
+  10766: "Soap",
+  10767: "Talk",
+  10768: "War & Politics",
+};
+
+export function mapGenreIdsToNames(genreIds?: number[]) {
+  return unique(
+    (genreIds ?? [])
+      .map((genreId) => TMDB_TV_GENRE_NAMES[genreId])
+      .filter((genreName): genreName is string => Boolean(genreName)),
+  );
+}
+```
+
+From `convex/embeddingUtils.ts:5-72`
+
+## On-Demand Embedding Generation
+
+If a show doesn't have an embedding yet, it's generated automatically:
+
+```typescript
+let seedEmbedding = await ctx.runQuery(internal.embeddings.getEmbeddingByShowId, {
+  showId: args.showId,
+});
+if (!seedEmbedding) {
+  seedEmbedding = await ctx.runAction(internal.embeddings.ensureShowEmbedding, {
+    showId: args.showId,
+  });
+}
+if (!seedEmbedding) {
+  return [];
+}
+```
+
+From `convex/embeddings.ts:1277-1287`
+
+<Info>
+This ensures similar shows work even for newly added content that hasn't been processed by the background job.
+</Info>
+
+## Response Format
+
+<ResponseField name="showId" type="Id<'shows'>" required>
+  Identifier for the similar show
+</ResponseField>
+
+<ResponseField name="title" type="string" required>
+  Show title
+</ResponseField>
+
+<ResponseField name="year" type="number">
+  Release year
+</ResponseField>
+
+<ResponseField name="posterUrl" type="string">
+  Poster image URL
+</ResponseField>
+
+<ResponseField name="overview" type="string">
+  Show description/synopsis
+</ResponseField>
+
+<ResponseField name="sharedGenres" type="string[]" required>
+  Genres that both shows have in common (max 2)
+</ResponseField>
+
+<ResponseField name="score" type="number" required>
+  Combined similarity score including vector similarity and bonuses
+</ResponseField>
+
+## Usage Example
+
+```typescript
+import { api } from "./convex/_generated/api";
+
+const similarShows = await client.action(api.embeddings.getSimilarShows, {
+  showId: "jd7g...",
+  limit: 10,
+});
+
+console.log(similarShows);
+// [
+//   {
+//     showId: "kg8s...",
+//     title: "Breaking Bad",
+//     year: 2008,
+//     posterUrl: "https://image.tmdb.org/...",
+//     overview: "A high school chemistry teacher...",
+//     sharedGenres: ["Crime", "Drama"],
+//     score: 0.89
+//   },
+//   ...
+// ]
+```
+
+## Taste-Based Social Proof
+
+The system can also find shows that users with similar taste have watched:
+
+```typescript
+export const getShowTasteSocialProof = action({
+  args: {
+    showId: v.id("shows"),
+  },
+  handler: async (ctx, args) => {
+    const viewerId = await getAuthUserId(ctx);
+    if (!viewerId) {
+      throw new Error("Not authenticated");
+    }
+
+    const [followeeIds, similarUsers] = await Promise.all([
+      ctx.runQuery(internal.follows.getFolloweeIds, { userId: viewerId }),
+      getTasteMatchCandidates({
+        ctx,
+        sourceUserId: viewerId,
+        viewerId,
+        limit: 20,
+      }),
+    ]);
+
+    // Find reviews from friends
+    const followeeReviews = followeeIds.length > 0
+      ? await ctx.runQuery(internal.reviews.listForShowDetailedByAuthors, {
+        showId: args.showId,
+        authorIds: followeeIds,
+        limit: 12,
+      })
+      : [];
+
+    const friendsWhoLiked = followeeReviews
+      .filter((item) => item.review.rating >= 4)
+      .slice(0, 3)
+      .map((item) => ({
+        user: item.author,
+        avatarUrl: item.authorAvatarUrl ?? null,
+        reviewId: item.review._id,
+        rating: item.review.rating,
+        reviewText: item.review.reviewText ?? undefined,
+      }));
+
+    // Check completion rates for similar-taste users
+    const similarStateRows = similarUsers.length > 0
+      ? await ctx.runQuery(internal.watchStates.getStatesForShowByUserIds, {
+        showId: args.showId,
+        userIds: similarUsers.map((candidate) => candidate.user._id),
+      })
+      : [];
+
+    let sampleSize = 0;
+    let finishedCount = 0;
+    let droppedCount = 0;
+    for (const row of similarStateRows) {
+      if (row.state.status === "completed") {
+        finishedCount += 1;
+        sampleSize += 1;
+      } else if (row.state.status === "dropped") {
+        droppedCount += 1;
+        sampleSize += 1;
+      }
+    }
+
+    const similarAudience = sampleSize >= 4
+      ? {
+        sampleSize,
+        finishedCount,
+        droppedCount,
+        finishedPercent: Math.round((finishedCount / sampleSize) * 100),
+        droppedPercent: Math.round((droppedCount / sampleSize) * 100),
+      }
+      : null;
+
+    return {
+      friendsWhoLiked,
+      similarAudience,
+    };
+  },
+});
+```
+
+From `convex/embeddings.ts:2322-2401`
+
+### Social Proof Response
+
+<ResponseField name="friendsWhoLiked" type="object[]" required>
+  Friends who rated this show 4+ stars
+  
+  <ResponseField name="friendsWhoLiked[].user" type="UserDoc" required>
+    User object
+  </ResponseField>
+  
+  <ResponseField name="friendsWhoLiked[].avatarUrl" type="string | null" required>
+    Profile picture URL
+  </ResponseField>
+  
+  <ResponseField name="friendsWhoLiked[].reviewId" type="Id<'reviews'>" required>
+    Review identifier
+  </ResponseField>
+  
+  <ResponseField name="friendsWhoLiked[].rating" type="number" required>
+    Star rating (1-5)
+  </ResponseField>
+  
+  <ResponseField name="friendsWhoLiked[].reviewText" type="string">
+    Written review text
+  </ResponseField>
+</ResponseField>
+
+<ResponseField name="similarAudience" type="object | null" required>
+  Completion statistics from similar-taste users (null if sample size < 4)
+  
+  <ResponseField name="similarAudience.sampleSize" type="number" required>
+    Number of similar users who watched this show
+  </ResponseField>
+  
+  <ResponseField name="similarAudience.finishedCount" type="number" required>
+    Number who completed it
+  </ResponseField>
+  
+  <ResponseField name="similarAudience.droppedCount" type="number" required>
+    Number who dropped it
+  </ResponseField>
+  
+  <ResponseField name="similarAudience.finishedPercent" type="number" required>
+    Percentage who completed (0-100)
+  </ResponseField>
+  
+  <ResponseField name="similarAudience.droppedPercent" type="number" required>
+    Percentage who dropped (0-100)
+  </ResponseField>
+</ResponseField>
+
+<Tip>
+Showing that "87% of users with similar taste finished this show" provides powerful social proof for recommendations.
+</Tip>
+
+## Recommendation Rails
+
+Similar shows can be integrated into themed rails:
+
+```typescript
+export const getShowRecommendationRails = action({
+  args: {
+    showId: v.id("shows"),
+    limitPerRail: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const show = await ctx.runQuery(api.shows.get, { showId: args.showId });
+    if (!show) {
+      return [];
+    }
+
+    const rails: RecommendationRail[] = [];
+
+    // Primary "similar to this" rail
+    const primaryRail = await buildRecommendationRail({
+      ctx,
+      key: `show_${args.showId}`,
+      title: `Because you liked ${show.title}`,
+      description: "Shows with a similar feel and style.",
+      positiveShowIds: [args.showId],
+      excludedShowIds: new Set([args.showId]),
+      limit: limitPerRail,
+    });
+    if (primaryRail) rails.push(primaryRail);
+
+    return rails;
+  },
+});
+```
+
+From `convex/embeddings.ts:2137-2202`
+
+## Related Features
+
+- [Embeddings](/backend/embeddings) - Vector generation and storage
+- [Taste Profiles](/backend/taste-profiles) - User preference modeling
+- [Discovery Features](/features/discovery) - Search and discovery features

@@ -1,0 +1,374 @@
+---
+title: Environment Variables
+description: Configure API keys and environment settings for Plotlist
+---
+
+## Overview
+
+Plotlist requires several environment variables for authentication, external API access, and feature flags. This guide covers all configuration options and how to obtain necessary credentials.
+
+## Setup
+
+Copy the example environment file:
+
+```bash
+cp .env.example .env
+```
+
+Then fill in your credentials. Variables are categorized below by requirement level.
+
+<Warning>
+  Never commit your `.env` file to version control. It's already included in `.gitignore`.
+</Warning>
+
+## Required Variables
+
+These variables are required for normal development:
+
+### EXPO_PUBLIC_CONVEX_URL
+
+**Description**: Your Convex deployment URL
+
+**Format**: `https://your-project.convex.cloud`
+
+**How to obtain**:
+1. Create a Convex account at [convex.dev](https://convex.dev)
+2. Create a new project
+3. Run `npx convex dev` and it will display your deployment URL
+4. Or find it in your Convex dashboard under "Settings"
+
+**Example**:
+```bash
+EXPO_PUBLIC_CONVEX_URL=https://happy-mongoose-123.convex.cloud
+```
+
+<Note>
+  The `EXPO_PUBLIC_` prefix makes this variable accessible in client-side code. It's bundled into your app at build time.
+</Note>
+
+### TMDB_API_KEY
+
+**Description**: The Movie Database API key for show metadata, search, details, and release data
+
+**How to obtain**:
+1. Create a free account at [themoviedb.org](https://www.themoviedb.org)
+2. Go to Settings → API
+3. Request an API key (choose "Developer" option)
+4. Copy your API Key (v3 auth)
+
+**Example**:
+```bash
+TMDB_API_KEY=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6
+```
+
+<Tip>
+  TMDB is the primary data source for all show information in Plotlist. Without this key, catalog features won't work.
+</Tip>
+
+### Twilio Credentials
+
+Plotlist uses Twilio Verify for phone number authentication via OTP (one-time password).
+
+#### TWILIO_ACCOUNT_SID
+
+**Description**: Your Twilio account identifier
+
+**How to obtain**: Found on your [Twilio Console Dashboard](https://console.twilio.com)
+
+**Example**:
+```bash
+TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+#### TWILIO_AUTH_TOKEN
+
+**Description**: Your Twilio authentication token
+
+**How to obtain**: Found on your Twilio Console Dashboard (click "Show" to reveal)
+
+**Example**:
+```bash
+TWILIO_AUTH_TOKEN=your_auth_token_here
+```
+
+#### TWILIO_VERIFY_SERVICE_SID
+
+**Description**: Twilio Verify service SID for OTP delivery
+
+**How to obtain**:
+1. In Twilio Console, navigate to Verify → Services
+2. Create a new Verify Service
+3. Copy the Service SID
+
+**Example**:
+```bash
+TWILIO_VERIFY_SERVICE_SID=VAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+<Warning>
+  Keep your Twilio credentials secure. These allow sending SMS messages which may incur costs.
+</Warning>
+
+### CONTACT_HASH_SECRET
+
+**Description**: Secret key used to hash normalized phone numbers before storing contact snapshots
+
+**How to obtain**: Generate a random secret string
+
+**Example**:
+```bash
+CONTACT_HASH_SECRET=your-random-secret-key-here-min-32-chars
+```
+
+<Tip>
+  Generate a secure random string using:
+  ```bash
+  openssl rand -base64 32
+  ```
+</Tip>
+
+**Security consideration**: This secret ensures that raw phone numbers are never stored in the database. Instead, Plotlist stores hashed values for privacy-preserving contact matching.
+
+## Optional Variables
+
+### Gemini API (Recommendations)
+
+#### GEMINI_API_KEY
+
+**Description**: Google Gemini API key for embeddings and taste-based recommendations
+
+**Required for**: 
+- Personalized recommendation rails
+- Semantic search ("comfort comedy", "slow-burn sci-fi")
+- Taste-match user suggestions
+- Similar-show recommendations
+
+**How to obtain**:
+1. Go to [Google AI Studio](https://makersuite.google.com/app/apikey)
+2. Create an API key
+3. Copy the key
+
+**Example**:
+```bash
+GEMINI_API_KEY=AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+```
+
+<Note>
+  The app degrades gracefully without this key. Recommendation features will be disabled, but core tracking and social features work normally.
+</Note>
+
+### App Review & Testing Flags
+
+These optional flags are used to bypass normal authentication flows during App Store review or testing.
+
+#### ALLOW_APP_REVIEW_OTP_BYPASS
+
+**Description**: Enables OTP bypass for specific test accounts
+
+**Values**: `true` or leave empty/undefined
+
+**Example**:
+```bash
+ALLOW_APP_REVIEW_OTP_BYPASS=true
+```
+
+#### APP_REVIEW_TEST_PHONE
+
+**Description**: Phone number that can use the bypass OTP code
+
+**Format**: E.164 format (e.g., `+15555550123`)
+
+**Example**:
+```bash
+APP_REVIEW_TEST_PHONE=+15555550100
+```
+
+#### APP_REVIEW_TEST_CODE
+
+**Description**: Static OTP code accepted for the test phone number
+
+**Format**: 6-digit code
+
+**Example**:
+```bash
+APP_REVIEW_TEST_CODE=123456
+```
+
+<Warning>
+  Only enable these flags in test/review environments. Never use in production with real user phone numbers.
+</Warning>
+
+**Use case**: During App Store review, Apple testers need a way to sign in without receiving real SMS messages. These flags allow a specific phone number to authenticate with a hardcoded OTP.
+
+## Environment Variable Reference
+
+<ParamField path="EXPO_PUBLIC_CONVEX_URL" type="string" required>
+  Convex deployment URL (client-accessible)
+</ParamField>
+
+<ParamField path="TMDB_API_KEY" type="string" required>
+  The Movie Database API key
+</ParamField>
+
+<ParamField path="TWILIO_ACCOUNT_SID" type="string" required>
+  Twilio account SID
+</ParamField>
+
+<ParamField path="TWILIO_AUTH_TOKEN" type="string" required>
+  Twilio authentication token
+</ParamField>
+
+<ParamField path="TWILIO_VERIFY_SERVICE_SID" type="string" required>
+  Twilio Verify service SID for OTP
+</ParamField>
+
+<ParamField path="CONTACT_HASH_SECRET" type="string" required>
+  Secret for hashing phone numbers (min 32 characters recommended)
+</ParamField>
+
+<ParamField path="GEMINI_API_KEY" type="string">
+  Google Gemini API key for embeddings (optional)
+</ParamField>
+
+<ParamField path="ALLOW_APP_REVIEW_OTP_BYPASS" type="boolean">
+  Enable test account OTP bypass (optional, testing only)
+</ParamField>
+
+<ParamField path="APP_REVIEW_TEST_PHONE" type="string">
+  Test phone number for OTP bypass (optional, E.164 format)
+</ParamField>
+
+<ParamField path="APP_REVIEW_TEST_CODE" type="string">
+  Static OTP code for test account (optional, 6 digits)
+</ParamField>
+
+## Accessing Environment Variables
+
+### In Client Code (React Native)
+
+Client-side variables must be prefixed with `EXPO_PUBLIC_`:
+
+```typescript
+// Access in React components or client utilities
+const convexUrl = process.env.EXPO_PUBLIC_CONVEX_URL;
+
+// Note: Non-prefixed variables are undefined in client code
+const apiKey = process.env.TMDB_API_KEY; // ❌ undefined
+```
+
+### In Convex Functions (Server)
+
+Server-side Convex functions access all variables without the prefix:
+
+```typescript
+// convex/shows.ts
+export const searchShows = action({
+  handler: async (ctx, args) => {
+    const apiKey = process.env.TMDB_API_KEY; // ✅ works
+    // Make TMDB API call...
+  },
+});
+```
+
+<Note>
+  Convex automatically loads environment variables from your deployment settings. Local `.env` values are used during `npx convex dev`.
+</Note>
+
+## Production Deployment
+
+For production deployments:
+
+1. **Never commit `.env` to version control**
+2. **Set environment variables in your hosting platform**:
+   - Convex: Use the dashboard or `npx convex env set`
+   - Expo: Use EAS Secrets for sensitive values
+3. **Use different credentials** for dev/staging/production
+4. **Rotate secrets periodically**, especially if exposed
+
+### Setting Convex Production Variables
+
+```bash
+# Set variables for production deployment
+npx convex env set TMDB_API_KEY your_production_key --prod
+npx convex env set TWILIO_ACCOUNT_SID your_prod_sid --prod
+# ... etc
+```
+
+## Security Best Practices
+
+<AccordionGroup>
+  <Accordion title="Never commit secrets">
+    - Always use `.env` (gitignored) for local development
+    - Use environment-specific deployment tools for production
+    - Audit your git history if secrets are accidentally committed
+  </Accordion>
+
+  <Accordion title="Use different credentials per environment">
+    - Development, staging, and production should have separate API keys
+    - This limits blast radius if credentials are compromised
+    - Easier to track usage and costs per environment
+  </Accordion>
+
+  <Accordion title="Rotate credentials periodically">
+    - Change API keys and secrets every 90 days
+    - Immediately rotate if you suspect exposure
+    - Use credential management tools for team access
+  </Accordion>
+
+  <Accordion title="Limit API key permissions">
+    - Use read-only keys where possible
+    - Enable IP restrictions if supported by the provider
+    - Monitor API usage for anomalies
+  </Accordion>
+</AccordionGroup>
+
+## Troubleshooting
+
+### Variables Not Loading
+
+**Problem**: Environment variables are `undefined`
+
+**Solutions**:
+- Restart your Expo dev server after changing `.env`
+- Check for typos in variable names
+- Ensure client variables have `EXPO_PUBLIC_` prefix
+- Verify the `.env` file is in the project root
+
+### Convex Can't Access Variables
+
+**Problem**: Convex functions can't read environment variables
+
+**Solutions**:
+- Restart `npx convex dev`
+- For production, use `npx convex env set` to configure variables
+- Check Convex dashboard → Settings → Environment Variables
+
+### TMDB API Errors
+
+**Problem**: "Invalid API key" errors
+
+**Solutions**:
+- Verify your API key is correct (no extra spaces)
+- Ensure you're using the API Key (v3 auth), not the Read Access Token
+- Check your TMDB account is verified
+
+### Twilio OTP Not Sending
+
+**Problem**: Users not receiving SMS codes
+
+**Solutions**:
+- Verify all three Twilio variables are set correctly
+- Check Twilio account balance (free tier has limits)
+- Review Twilio logs in the console for delivery failures
+- Ensure phone numbers are in E.164 format
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Development Setup" icon="laptop-code" href="/development/setup">
+    Return to setup guide
+  </Card>
+  <Card title="Working with Convex" icon="database" href="/development/convex">
+    Learn to use Convex backend functions
+  </Card>
+</CardGroup>

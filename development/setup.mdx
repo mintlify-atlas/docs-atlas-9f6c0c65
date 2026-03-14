@@ -1,0 +1,307 @@
+---
+title: Development Setup
+description: Set up your local development environment for Plotlist
+---
+
+## Overview
+
+Plotlist is built with Expo, React Native, and Convex. This guide walks you through setting up your local development environment and running the app on iOS, Android, and Web.
+
+## Prerequisites
+
+Before you begin, ensure you have the following installed:
+
+- **Node.js** (v18 or later recommended)
+- **npm** (comes with Node.js)
+- **Expo-compatible development environment**:
+  - For iOS: Xcode (macOS only)
+  - For Android: Android Studio
+  - For Web: Modern web browser
+- **Convex account** ([convex.dev](https://convex.dev))
+- **API credentials** (TMDB, Twilio, Gemini) for full feature set
+
+## Quick Start
+
+<Steps>
+  <Step title="Clone and install dependencies">
+    ```bash
+    git clone <your-repo-url>
+    cd plotlist
+    npm install
+    ```
+  </Step>
+
+  <Step title="Configure environment variables">
+    Copy the example environment file and fill in your credentials:
+    
+    ```bash
+    cp .env.example .env
+    ```
+    
+    See [Environment Variables](/development/environment) for detailed configuration.
+  </Step>
+
+  <Step title="Start Convex development server">
+    This generates the typed Convex client APIs:
+    
+    ```bash
+    npx convex dev
+    ```
+    
+    Learn more in [Working with Convex](/development/convex).
+  </Step>
+
+  <Step title="Run the app">
+    Start the Expo development server:
+    
+    ```bash
+    npm start
+    ```
+    
+    Then choose your platform:
+    - Press `i` for iOS simulator
+    - Press `a` for Android emulator
+    - Press `w` for web browser
+  </Step>
+</Steps>
+
+## Development Commands
+
+All available npm scripts from `package.json`:
+
+<CodeGroup>
+```bash Development Server
+# Start Expo development server with platform selector
+npm start
+
+# Or use platform-specific commands
+npm run ios      # Launch iOS app
+npm run android  # Launch Android app
+npm run web      # Launch web version
+```
+
+```bash Convex
+# Start Convex dev mode (watches for changes)
+npm run convex
+
+# Regenerate Convex types only
+npm run convex:codegen
+```
+
+```bash Code Quality
+# Run TypeScript type checking
+npm run typecheck
+
+# Run ESLint
+npm run lint
+
+# Run all tests
+npm run test
+
+# Run tests in watch mode
+npm run test:watch
+
+# Run all quality checks (typecheck + lint + test)
+npm run check
+```
+</CodeGroup>
+
+## Development Workflow
+
+### Typical Development Session
+
+1. **Start Convex in one terminal**:
+   ```bash
+   npx convex dev
+   ```
+   Keep this running to watch for schema changes and regenerate types.
+
+2. **Start Expo in another terminal**:
+   ```bash
+   npm start
+   ```
+   This starts the Metro bundler and dev server.
+
+3. **Make changes** to your code. Hot reload will automatically update:
+   - React components reload instantly
+   - Convex functions reload on save
+   - Type changes trigger automatic regeneration
+
+### Hot Reload & Fast Refresh
+
+Plotlist uses React Native Fast Refresh for an excellent development experience:
+
+- **Component changes** reload instantly without losing state
+- **Function changes** in Convex trigger automatic redeployment
+- **Schema changes** require saving the schema file
+- Press `r` in the Expo terminal to manually reload
+- Press `Shift + r` to reload and clear cache
+
+<Note>
+  Fast Refresh preserves React component state. If you need a full reload, use `Shift + r` or shake the device/simulator.
+</Note>
+
+## Platform-Specific Setup
+
+### iOS Development
+
+**Requirements**:
+- macOS with Xcode installed
+- iOS Simulator (included with Xcode)
+- CocoaPods (usually installed with Xcode)
+
+**First-time setup**:
+```bash
+npx expo run:ios
+```
+
+This builds the native iOS app. Subsequent runs can use `npm run ios`.
+
+<Tip>
+  Use `npx expo run:ios --device` to run on a physical iOS device connected via USB.
+</Tip>
+
+### Android Development
+
+**Requirements**:
+- Android Studio
+- Android SDK and emulator
+- ANDROID_HOME environment variable configured
+
+**First-time setup**:
+```bash
+npx expo run:android
+```
+
+This builds the native Android app. Subsequent runs can use `npm run android`.
+
+**Common Android issues**:
+- Ensure an emulator is running or device is connected
+- Check that `ANDROID_HOME` points to your SDK location
+- Run `adb devices` to verify device connectivity
+
+### Web Development
+
+**Requirements**:
+- Modern web browser (Chrome, Firefox, Safari, or Edge)
+
+**Running on web**:
+```bash
+npm run web
+```
+
+<Warning>
+  Some React Native features have limited web support. The app is primarily designed for mobile platforms.
+</Warning>
+
+## Repository Structure
+
+```text
+plotlist/
+├── app/              # Expo Router screens and navigation
+│   ├── (tabs)/       # Main tab navigation
+│   ├── (auth)/       # Authentication flows
+│   └── ...
+├── components/       # Reusable UI components
+│   ├── PrimaryButton.tsx
+│   ├── TextField.tsx
+│   └── ...
+├── convex/          # Backend: queries, mutations, actions, schema
+│   ├── schema.ts    # Database schema
+│   ├── shows.ts     # Show-related functions
+│   ├── users.ts     # User management
+│   └── ...
+├── lib/             # Client utilities and helpers
+│   ├── authStorage.ts
+│   ├── formatters.ts
+│   └── ...
+├── tests/           # Jest tests
+│   ├── components/
+│   └── ...
+└── package.json     # Dependencies and scripts
+```
+
+## Troubleshooting
+
+### Convex Connection Issues
+
+**Problem**: "Failed to connect to Convex"
+
+**Solution**:
+- Verify `EXPO_PUBLIC_CONVEX_URL` in `.env` is correct
+- Ensure `npx convex dev` is running
+- Check your Convex dashboard for deployment status
+- Try running `npx convex dev --once` to force a sync
+
+### Metro Bundler Errors
+
+**Problem**: "Unable to resolve module"
+
+**Solution**:
+```bash
+# Clear Metro cache
+npx expo start --clear
+
+# Or manually clear all caches
+rm -rf node_modules/.cache
+npm start -- --reset-cache
+```
+
+### TypeScript Errors
+
+**Problem**: Missing Convex types
+
+**Solution**:
+```bash
+# Regenerate Convex types
+npm run convex:codegen
+
+# Restart TypeScript server in your editor
+```
+
+<Note>
+  The `convex/_generated` directory ships with minimal placeholders. Run `npx convex dev` at least once to generate full types.
+</Note>
+
+### Platform Build Failures
+
+**iOS**:
+```bash
+# Clean iOS build
+cd ios && rm -rf Pods Podfile.lock && pod install && cd ..
+npx expo run:ios --clean
+```
+
+**Android**:
+```bash
+# Clean Android build
+cd android && ./gradlew clean && cd ..
+npx expo run:android --clean
+```
+
+### Environment Variable Not Loading
+
+**Problem**: Environment variables are undefined
+
+**Solution**:
+- Restart Expo dev server after changing `.env`
+- Verify variable names start with `EXPO_PUBLIC_` for client-side access
+- Server-side variables (Convex) don't need the prefix
+- Check for typos in variable names
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Environment Variables" icon="key" href="/development/environment">
+    Configure API keys and environment settings
+  </Card>
+  <Card title="Working with Convex" icon="database" href="/development/convex">
+    Learn to write queries, mutations, and schema changes
+  </Card>
+  <Card title="Testing" icon="vial" href="/development/testing">
+    Write and run tests for your code
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture/overview">
+    Understand Plotlist's architecture
+  </Card>
+</CardGroup>

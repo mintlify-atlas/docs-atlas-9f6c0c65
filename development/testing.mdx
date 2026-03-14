@@ -1,0 +1,677 @@
+---
+title: Testing
+description: Testing strategy, writing tests, and running the test suite
+---
+
+## Overview
+
+Plotlist uses **Jest** and **React Native Testing Library** for unit and component testing. The test suite focuses on:
+
+- React component behavior
+- User interaction flows
+- Utility function correctness
+- Edge case handling
+
+Tests are located in the `tests/` directory and run with Jest configured for React Native.
+
+## Running Tests
+
+### All Tests
+
+```bash
+npm run test
+```
+
+This runs all tests once in band (sequentially) with UTC timezone.
+
+### Watch Mode
+
+For active development, use watch mode:
+
+```bash
+npm run test:watch
+```
+
+Jest watches for file changes and re-runs related tests automatically.
+
+### Full Quality Check
+
+Run all quality checks (typecheck + lint + test):
+
+```bash
+npm run check
+```
+
+This is the same command run in CI/CD pipelines.
+
+<Tip>
+  Run `npm run check` before committing to catch issues early.
+</Tip>
+
+## Test Configuration
+
+Jest is configured in `jest.config.js`:
+
+```javascript
+module.exports = {
+  preset: "jest-expo/ios",
+  roots: ["<rootDir>/tests"],
+  setupFilesAfterEnv: ["<rootDir>/tests/setup.ts"],
+  testMatch: ["**/*.test.ts", "**/*.test.tsx"],
+  clearMocks: true,
+};
+```
+
+**Key settings**:
+- **Preset**: `jest-expo/ios` provides React Native environment
+- **Roots**: Tests are in `tests/` directory
+- **Setup**: `tests/setup.ts` runs before all tests
+- **Test match**: Files ending in `.test.ts` or `.test.tsx`
+- **Clear mocks**: Automatically clears mock calls between tests
+
+## Test Setup
+
+Global test setup in `tests/setup.ts`:
+
+```typescript
+import { afterEach, jest } from "@jest/globals";
+import { cleanup } from "@testing-library/react-native";
+
+// Mock expo-haptics
+jest.mock("expo-haptics", () => ({
+  ImpactFeedbackStyle: {
+    Light: "light",
+    Medium: "medium",
+    Soft: "soft",
+  },
+  impactAsync: jest.fn(),
+  notificationAsync: jest.fn(),
+  selectionAsync: jest.fn(),
+}));
+
+// Clean up after each test
+afterEach(() => {
+  cleanup();
+});
+```
+
+**Setup responsibilities**:
+- Mock native modules that don't work in test environment
+- Clean up React components after each test
+- Configure global test utilities
+
+## Writing Component Tests
+
+### Basic Component Test
+
+Example from `tests/components/PrimaryButton.test.tsx`:
+
+```typescript
+import { describe, expect, it, jest } from "@jest/globals";
+import { fireEvent, render, screen } from "@testing-library/react-native";
+import { PrimaryButton } from "../../components/PrimaryButton";
+
+const Haptics = jest.requireMock("expo-haptics") as {
+  impactAsync: jest.Mock;
+  ImpactFeedbackStyle: { Light: string };
+};
+
+describe("PrimaryButton", () => {
+  it("fires haptics and the action when pressed", () => {
+    const onPress = jest.fn();
+
+    render(<PrimaryButton label="Save" onPress={onPress} />);
+
+    fireEvent.press(screen.getByText("Save"));
+
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(Haptics.impactAsync).toHaveBeenCalledWith(
+      Haptics.ImpactFeedbackStyle.Light
+    );
+  });
+
+  it("blocks presses when disabled or loading", () => {
+    const onPress = jest.fn();
+
+    const { rerender } = render(
+      <PrimaryButton label="Save" onPress={onPress} disabled />
+    );
+
+    fireEvent.press(screen.getByText("Save"));
+
+    rerender(<PrimaryButton label="Save" onPress={onPress} loading />);
+    fireEvent.press(screen.getByText("Save"));
+
+    expect(onPress).not.toHaveBeenCalled();
+    expect(Haptics.impactAsync).not.toHaveBeenCalled();
+  });
+});
+```
+
+**Testing patterns**:
+- Use `describe()` to group related tests
+- Use `it()` for individual test cases
+- `render()` components with Testing Library
+- `fireEvent` to simulate user interactions
+- `expect()` to make assertions
+
+### Testing User Interactions
+
+Example testing form input:
+
+```typescript
+import { fireEvent, render, screen } from "@testing-library/react-native";
+import { TextField } from "../../components/TextField";
+
+it("calls onChange when text is entered", () => {
+  const onChange = jest.fn();
+  
+  render(
+    <TextField 
+      label="Username" 
+      value="" 
+      onChangeText={onChange} 
+    />
+  );
+
+  const input = screen.getByPlaceholderText("Username");
+  fireEvent.changeText(input, "newuser");
+
+  expect(onChange).toHaveBeenCalledWith("newuser");
+});
+```
+
+### Testing Conditional Rendering
+
+Example from a calendar component:
+
+```typescript
+it("shows empty state when no releases", () => {
+  render(<ReleaseCalendarPreview releases={[]} />);
+  
+  expect(screen.getByText("No upcoming releases")).toBeTruthy();
+});
+
+it("renders release items when data exists", () => {
+  const releases = [
+    { id: "1", title: "Show 1", airDate: "2026-03-15" },
+    { id: "2", title: "Show 2", airDate: "2026-03-16" },
+  ];
+  
+  render(<ReleaseCalendarPreview releases={releases} />);
+  
+  expect(screen.getByText("Show 1")).toBeTruthy();
+  expect(screen.getByText("Show 2")).toBeTruthy();
+});
+```
+
+## Writing Utility Tests
+
+### Testing Pure Functions
+
+Example from `tests/authStorage.test.ts`:
+
+```typescript
+import {
+  describe,
+  expect,
+  it,
+  jest,
+  beforeEach,
+  afterEach,
+  afterAll,
+} from "@jest/globals";
+
+describe("authStorage", () => {
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+  const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+
+  beforeEach(() => {
+    jest.resetModules();
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+    warnSpy.mockClear();
+    logSpy.mockClear();
+  });
+
+  afterAll(() => {
+    warnSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+
+  it("sanitizes keys before talking to SecureStore", async () => {
+    const secureStore = {
+      getItemAsync: jest.fn().mockResolvedValue("value"),
+      setItemAsync: jest.fn().mockResolvedValue(undefined),
+      deleteItemAsync: jest.fn().mockResolvedValue(undefined),
+    };
+
+    jest.doMock("expo-secure-store", () => secureStore);
+
+    const { authStorage } = require("../lib/authStorage");
+
+    await authStorage.setItem("token:key/unsafe", "value");
+    await authStorage.getItem("token:key/unsafe");
+    await authStorage.removeItem("token:key/unsafe");
+
+    expect(secureStore.setItemAsync).toHaveBeenCalledWith(
+      "token_key_unsafe",
+      "value",
+      { keychainService: "plotlist" }
+    );
+    expect(secureStore.getItemAsync).toHaveBeenCalledWith(
+      "token_key_unsafe",
+      { keychainService: "plotlist" }
+    );
+    expect(secureStore.deleteItemAsync).toHaveBeenCalledWith(
+      "token_key_unsafe",
+      { keychainService: "plotlist" }
+    );
+  });
+});
+```
+
+**Utility testing patterns**:
+- Mock external dependencies (SecureStore, fetch, etc.)
+- Test edge cases and error conditions
+- Use `beforeEach` / `afterEach` for setup/cleanup
+- Spy on console methods to verify logging
+
+## Mocking Strategies
+
+### Mocking Native Modules
+
+Many Expo modules need mocking in tests:
+
+```typescript
+// Mock haptics
+jest.mock("expo-haptics", () => ({
+  ImpactFeedbackStyle: { Light: "light" },
+  impactAsync: jest.fn(),
+}));
+
+// Mock image picker
+jest.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: jest.fn(),
+  MediaTypeOptions: { Images: "Images" },
+}));
+
+// Mock secure store
+jest.mock("expo-secure-store", () => ({
+  getItemAsync: jest.fn(),
+  setItemAsync: jest.fn(),
+  deleteItemAsync: jest.fn(),
+}));
+```
+
+### Mocking Convex Hooks
+
+Mock Convex queries and mutations:
+
+```typescript
+import { useQuery, useMutation } from "convex/react";
+
+jest.mock("convex/react", () => ({
+  useQuery: jest.fn(),
+  useMutation: jest.fn(),
+  useAction: jest.fn(),
+}));
+
+// In your test
+it("displays user data from Convex", () => {
+  (useQuery as jest.Mock).mockReturnValue({
+    username: "testuser",
+    displayName: "Test User",
+  });
+
+  render(<UserProfile />);
+
+  expect(screen.getByText("Test User")).toBeTruthy();
+});
+```
+
+### Mocking Navigation
+
+Mock Expo Router navigation:
+
+```typescript
+import { useRouter } from "expo-router";
+
+jest.mock("expo-router", () => ({
+  useRouter: jest.fn(),
+  useLocalSearchParams: jest.fn(),
+  Link: ({ children, href }: any) => children,
+}));
+
+// In your test
+it("navigates to show detail on press", () => {
+  const push = jest.fn();
+  (useRouter as jest.Mock).mockReturnValue({ push });
+
+  render(<ShowCard showId="123" />);
+  fireEvent.press(screen.getByText("View Details"));
+
+  expect(push).toHaveBeenCalledWith("/shows/123");
+});
+```
+
+## Test Structure
+
+### Directory Organization
+
+```text
+tests/
+├── setup.ts                     # Global test setup
+├── authStorage.test.ts          # Utility tests
+├── contactSync.test.ts          # More utility tests
+└── components/
+    ├── AuthGate.test.tsx        # Authentication component
+    ├── CalendarScreen.test.tsx  # Calendar screen
+    ├── ContactInviteRow.test.tsx
+    ├── EpisodeGuide.test.tsx
+    ├── PrimaryButton.test.tsx   # UI component
+    ├── ReleaseCalendarPreview.test.tsx
+    ├── TasteMatchSummary.test.tsx
+    └── TextField.test.tsx       # Form component
+```
+
+**Naming conventions**:
+- Test files: `ComponentName.test.tsx` or `utilityName.test.ts`
+- Describe blocks: Match component/function name
+- Test cases: Describe behavior, not implementation
+
+### Good Test Names
+
+```typescript
+// ✅ Good: Describes behavior
+it("displays error message when login fails", () => { ... });
+it("disables submit button while loading", () => { ... });
+it("sanitizes keys before storing", () => { ... });
+
+// ❌ Bad: Describes implementation
+it("calls setError with message", () => { ... });
+it("sets isLoading to false", () => { ... });
+it("replaces colons with underscores", () => { ... });
+```
+
+## Testing Convex Integration
+
+Plotlist doesn't have dedicated Convex function tests, but you can test components that use Convex:
+
+```typescript
+import { useQuery } from "convex/react";
+import { render, screen } from "@testing-library/react-native";
+import { ShowList } from "../../components/ShowList";
+
+jest.mock("convex/react");
+
+describe("ShowList", () => {
+  it("shows loading state while fetching", () => {
+    (useQuery as jest.Mock).mockReturnValue(undefined);
+
+    render(<ShowList userId="user123" />);
+
+    expect(screen.getByText("Loading...")).toBeTruthy();
+  });
+
+  it("renders shows when query returns data", () => {
+    (useQuery as jest.Mock).mockReturnValue([
+      { _id: "1", title: "Breaking Bad" },
+      { _id: "2", title: "The Wire" },
+    ]);
+
+    render(<ShowList userId="user123" />);
+
+    expect(screen.getByText("Breaking Bad")).toBeTruthy();
+    expect(screen.getByText("The Wire")).toBeTruthy();
+  });
+
+  it("handles empty results", () => {
+    (useQuery as jest.Mock).mockReturnValue([]);
+
+    render(<ShowList userId="user123" />);
+
+    expect(screen.getByText("No shows found")).toBeTruthy();
+  });
+});
+```
+
+## Code Coverage
+
+To generate code coverage reports:
+
+```bash
+TZ=UTC jest --coverage
+```
+
+Coverage reports show:
+- Statement coverage
+- Branch coverage
+- Function coverage
+- Line coverage
+
+<Note>
+  Plotlist doesn't enforce minimum coverage thresholds, but aim for meaningful tests over coverage numbers.
+</Note>
+
+## CI/CD Integration
+
+Tests run automatically in CI/CD pipelines. The typical flow:
+
+1. **Install dependencies**: `npm install`
+2. **Type check**: `npm run typecheck`
+3. **Lint**: `npm run lint`
+4. **Test**: `npm run test`
+
+Or use the combined command:
+
+```bash
+npm run check
+```
+
+**CI configuration tips**:
+- Set `TZ=UTC` environment variable for consistent date handling
+- Use `--runInBand` to avoid race conditions
+- Set `CI=true` to prevent watch mode
+- Cache `node_modules` to speed up builds
+
+## Code Quality Tools
+
+Beyond testing, Plotlist uses additional quality tools:
+
+### TypeScript Type Checking
+
+```bash
+npm run typecheck
+```
+
+Runs TypeScript compiler without emitting files. Catches type errors early.
+
+**Configuration** (`tsconfig.json`):
+```json
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "moduleResolution": "Bundler",
+    "skipLibCheck": true
+  }
+}
+```
+
+### ESLint
+
+```bash
+npm run lint
+```
+
+Lints all TypeScript and JavaScript files.
+
+**Configuration** (`eslint.config.mjs`):
+```javascript
+import tseslint from "typescript-eslint";
+
+export default tseslint.config(
+  {
+    ignores: [
+      ".expo/**",
+      "convex/_generated/**",
+      // ...
+    ],
+  },
+  ...tseslint.configs.recommended,
+  {
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+      "@typescript-eslint/no-unused-vars": ["warn", {
+        argsIgnorePattern: "^_",
+        varsIgnorePattern: "^_",
+      }],
+    },
+  }
+);
+```
+
+**Custom rules**:
+- Unused vars with `_` prefix are allowed
+- `any` type is allowed (use sparingly)
+- Console statements are allowed for debugging
+
+## Best Practices
+
+<AccordionGroup>
+  <Accordion title="Test behavior, not implementation">
+    Focus on what the component does, not how it does it:
+    
+    ```typescript
+    // ✅ Good: Tests user-facing behavior
+    it("shows error when email is invalid", () => {
+      render(<SignUpForm />);
+      fireEvent.changeText(screen.getByLabelText("Email"), "invalid");
+      fireEvent.press(screen.getByText("Submit"));
+      expect(screen.getByText("Invalid email address")).toBeTruthy();
+    });
+    
+    // ❌ Bad: Tests internal state
+    it("sets emailError state to true", () => {
+      // Testing internal implementation details
+    });
+    ```
+  </Accordion>
+
+  <Accordion title="Keep tests isolated">
+    Each test should be independent:
+    
+    ```typescript
+    describe("UserProfile", () => {
+      beforeEach(() => {
+        // Reset mocks before each test
+        jest.clearAllMocks();
+      });
+      
+      it("test 1", () => { /* ... */ });
+      it("test 2", () => { /* ... */ });
+    });
+    ```
+  </Accordion>
+
+  <Accordion title="Use descriptive test names">
+    Test names should clearly describe the scenario:
+    
+    ```typescript
+    it("displays validation error when username is too short", () => {});
+    it("enables save button after all required fields are filled", () => {});
+    it("navigates to home screen after successful login", () => {});
+    ```
+  </Accordion>
+
+  <Accordion title="Mock external dependencies">
+    Don't make real API calls or access real storage in tests:
+    
+    ```typescript
+    // Mock Convex
+    jest.mock("convex/react");
+    
+    // Mock native modules
+    jest.mock("expo-secure-store");
+    jest.mock("expo-haptics");
+    ```
+  </Accordion>
+
+  <Accordion title="Test edge cases">
+    Don't just test the happy path:
+    
+    ```typescript
+    it("handles empty search results", () => {});
+    it("shows error message when API fails", () => {});
+    it("prevents double submission", () => {});
+    it("sanitizes user input", () => {});
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Troubleshooting
+
+### Module Not Found Errors
+
+**Problem**: "Cannot find module 'expo-haptics'"
+
+**Solution**: Add mock in `tests/setup.ts` or at the top of your test file:
+```typescript
+jest.mock("expo-haptics", () => ({ ... }));
+```
+
+### Timeout Errors
+
+**Problem**: "Timeout - Async callback was not invoked within the 5000ms timeout"
+
+**Solution**: Increase timeout or ensure async operations complete:
+```typescript
+it("async test", async () => {
+  await waitFor(() => {
+    expect(screen.getByText("Loaded")).toBeTruthy();
+  });
+}, 10000); // 10 second timeout
+```
+
+### Tests Failing Locally But Passing in CI
+
+**Problem**: Inconsistent test results
+
+**Solution**:
+- Run with `TZ=UTC jest` to match CI timezone
+- Clear cache: `jest --clearCache`
+- Check for race conditions in async tests
+- Ensure mocks are properly reset between tests
+
+### React State Update Warnings
+
+**Problem**: "Warning: An update to Component inside a test was not wrapped in act(...)"
+
+**Solution**: Use `waitFor` for async state updates:
+```typescript
+import { waitFor } from "@testing-library/react-native";
+
+await waitFor(() => {
+  expect(screen.getByText("Updated")).toBeTruthy();
+});
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Development Setup" icon="laptop-code" href="/development/setup">
+    Back to development setup
+  </Card>
+  <Card title="Development Setup" icon="code-pull-request" href="/development/setup">
+    Learn more about the development workflow
+  </Card>
+  <Card title="Testing Library Docs" icon="book" href="https://callstack.github.io/react-native-testing-library/">
+    React Native Testing Library documentation
+  </Card>
+  <Card title="Jest Docs" icon="book" href="https://jestjs.io/">
+    Official Jest documentation
+  </Card>
+</CardGroup>

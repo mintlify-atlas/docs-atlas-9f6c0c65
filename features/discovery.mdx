@@ -1,0 +1,563 @@
+---
+title: Discovery & Recommendations
+description: AI-powered recommendations using Gemini embeddings, semantic search, similar shows, and taste matching
+---
+
+## Overview
+
+Plotlist uses **Google Gemini embeddings** to power semantic search, personalized recommendations, similar show suggestions, and taste-based social matching. The system analyzes watch states, reviews, and favorite shows to build user taste profiles.
+
+<CardGroup cols={2}>
+  <Card title="Semantic Search" icon="magnifying-glass">
+    Natural language queries like "comfort comedy" or "slow-burn sci-fi"
+  </Card>
+  <Card title="Personalized Recommendations" icon="sparkles">
+    AI-generated rails based on viewing history and preferences
+  </Card>
+  <Card title="Similar Shows" icon="clone">
+    Vector similarity matching for "shows like this"
+  </Card>
+  <Card title="Taste Matching" icon="heart">
+    Find users with similar viewing patterns
+  </Card>
+</CardGroup>
+
+## Embedding Architecture
+
+Plotlist generates two types of embeddings for each show:
+
+<Tabs>
+  <Tab title="Similarity Embedding">
+    Used for taste matching and recommendation generation.
+    
+    **Task Type:** `SEMANTIC_SIMILARITY`  
+    **Dimensions:** 1536  
+    **Model:** `gemini-embedding-2-preview`
+    
+    Generated from show title, overview, genres, and keywords.
+  </Tab>
+  <Tab title="Retrieval Embedding">
+    Used for semantic search queries.
+    
+    **Task Type:** `RETRIEVAL_DOCUMENT`  
+    **Dimensions:** 1536  
+    **Model:** `gemini-embedding-2-preview`
+    
+    Optimized for matching user search intent to show metadata.
+  </Tab>
+</Tabs>
+
+### Embedding Generation
+
+```typescript
+// From convex/embeddings.ts
+async function batchEmbedTexts(args: {
+  taskType: "SEMANTIC_SIMILARITY" | "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY";
+  texts: Array<{ text: string; title?: string }>;
+}) {
+  const apiKey = getGeminiApiKey();
+  const response = await fetch(
+    `${GEMINI_API_BASE}/models/${getModelActionPath()}:batchEmbedContents?key=${apiKey}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requests: args.texts.map((item) => ({
+          model: "models/gemini-embedding-2-preview",
+          content: { parts: [{ text: item.text }] },
+          taskType: args.taskType,
+          outputDimensionality: 1536,
+          ...(args.taskType === "RETRIEVAL_DOCUMENT" && item.title
+            ? { title: item.title }
+            : {}),
+        })),
+      }),
+    }
+  );
+
+  const data = await response.json();
+  return data.embeddings.map((item) => item.values);
+}
+```
+
+### Show Embedding Text
+
+```typescript
+function buildShowEmbeddingText(show: ShowDoc) {
+  return [
+    show.title,
+    show.originalTitle,
+    mapGenreIdsToNames(show.genreIds).join(", "),
+    show.overview,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+```
+
+<Note>
+Embeddings are cached and only regenerated when show metadata changes or the embedding model version updates.
+</Note>
+
+## Semantic Search
+
+Users can search with natural language queries:
+
+### User Flow
+
+1. User enters query: "comfort comedy" or "shows like Breaking Bad but lighter"
+2. System generates query embedding with `RETRIEVAL_QUERY` task type
+3. Vector search against `retrievalEmbedding` index
+4. Hybrid ranking combines semantic + lexical matches
+5. Results include "Vibe match" label for semantic hits
+
+### Hybrid Search Implementation
+
+```typescript
+export const searchShows = action({
+  args: { text: v.string(), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const query = args.text.trim();
+    const limit = Math.min(args.limit ?? 12, 20);
+
+    // 1. Lexical search (Convex search index)
+    const lexicalResults = await ctx.runQuery(
+      internal.embeddings.getLexicalSearchResults,
+      { text: query, limit: Math.max(limit, 10) }
+    );
+
+    const scored = new Map();
+
+    // Score lexical matches
+    lexicalResults.forEach((show, index) => {
+      const exactTitleMatch = normalizedTitle === normalizedQuery;
+      const prefixTitleMatch = normalizedTitle.startsWith(normalizedQuery);
+      const lexicalScore = exactTitleMatch ? 1.0 : 1 - index * 0.08;
+
+      scored.set(show._id, {
+        ...show,
+        lexicalScore,
+        exactTitleMatch,
+        prefixTitleMatch,
+        matchLabel: exactTitleMatch ? "Exact match" : "Close match",
+      });
+    });
+
+    // 2. Semantic search (vector search)
+    const [queryEmbedding] = await batchEmbedTexts({
+      taskType: "RETRIEVAL_QUERY",
+      texts: [{ text: query }],
+    });
+
+    const semanticResults = await ctx.vectorSearch(
+      "showEmbeddings",
+      "by_retrieval_embedding",
+      {
+        vector: queryEmbedding,
+        limit: Math.min(limit * 3, 40),
+        filter: (q) => q.eq("embeddingVersion", EMBEDDING_VERSION),
+      }
+    );
+
+    // Merge semantic scores
+    for (const result of semanticResults) {
+      const embedding = await ctx.db.get(result._id);
+      const show = await ctx.db.get(embedding.showId);
+
+      const existing = scored.get(show._id);
+      scored.set(show._id, {
+        ...existing,
+        semanticScore: result._score,
+        matchLabel: existing?.matchLabel ?? "Vibe match",
+      });
+    }
+
+    // 3. Hybrid ranking
+    return mergeHybridCandidates(
+      Array.from(scored.values()),
+      limit
+    );
+  },
+});
+```
+
+### Intent-Based Genre Boosting
+
+```typescript
+const SEARCH_GENRE_HINTS = [
+  { genreId: 35, tokens: ["funny", "comedy", "comedic", "comfort", "cozy"] },
+  { genreId: 9648, tokens: ["mystery", "detective", "whodunit"] },
+  { genreId: 80, tokens: ["crime", "cartel", "mafia", "heist"] },
+  { genreId: 10765, tokens: ["sci fi", "dystopian", "futuristic"] },
+];
+
+function extractIntentGenreIds(text: string) {
+  const normalized = normalizeFreeformText(text);
+  const intentGenreIds = new Set();
+
+  for (const hint of SEARCH_GENRE_HINTS) {
+    if (hint.tokens.some((token) => normalized.includes(token))) {
+      intentGenreIds.add(hint.genreId);
+    }
+  }
+
+  return Array.from(intentGenreIds);
+}
+```
+
+## Personalized Recommendations
+
+### Taste Profile Generation
+
+User taste profiles are built from watch states and reviews:
+
+```typescript
+function buildTasteWeights(args: {
+  watchStates: Array<Doc<"watchStates">>;
+  reviews: Array<Doc<"reviews">>;
+  favoriteShowIds?: Id<"shows">[];
+}) {
+  const weights = new Map<Id<"shows">, number>();
+
+  const addWeight = (showId, weight) => {
+    weights.set(showId, (weights.get(showId) ?? 0) + weight);
+  };
+
+  // Weight by watch status
+  for (const state of args.watchStates) {
+    switch (state.status) {
+      case "completed":
+        addWeight(state.showId, 1.15);
+        break;
+      case "watching":
+        addWeight(state.showId, 0.9);
+        break;
+      case "watchlist":
+        addWeight(state.showId, 0.4);
+        break;
+      case "dropped":
+        addWeight(state.showId, -1.25);
+        break;
+    }
+  }
+
+  // Weight by review rating
+  for (const review of args.reviews) {
+    addWeight(review.showId, (review.rating - 2.5) / 1.6);
+  }
+
+  // Favorites get highest weight
+  for (const showId of args.favoriteShowIds ?? []) {
+    addWeight(showId, 1.75);
+  }
+
+  return weights;
+}
+```
+
+### Weighted Centroid Embedding
+
+```typescript
+async function ensureUserTasteProfileInternal(
+  ctx: ActionCtx,
+  userId: Id<"users">
+) {
+  const tasteState = await getUserTasteState({ ctx, userId });
+
+  // Get embeddings for positive-weight shows
+  const positiveEmbeddings = await ensureShowEmbeddingsForIds(
+    ctx,
+    tasteState.positiveShowIds
+  );
+
+  const similarityVectors = positiveEmbeddings.map((embedding) => ({
+    vector: embedding.similarityEmbedding,
+    weight: 1,
+  }));
+
+  // Blend in theme embeddings if user specified themes
+  if (tasteState.favoriteThemes.length > 0) {
+    const themeEmbeddings = await batchEmbedTexts({
+      taskType: "SEMANTIC_SIMILARITY",
+      texts: tasteState.favoriteThemes.map((theme) => ({ text: theme })),
+    });
+    themeEmbeddings.forEach((vector) => {
+      similarityVectors.push({ vector, weight: 0.75 });
+    });
+  }
+
+  // Compute weighted centroid
+  const similarityEmbedding = weightedCentroid(similarityVectors);
+
+  // Store taste profile
+  await ctx.runMutation(internal.embeddings.upsertUserTasteProfile, {
+    userId,
+    signalFingerprint: tasteState.signalFingerprint,
+    favoriteShowIds: tasteState.favoriteShowIds,
+    favoriteThemes: tasteState.favoriteThemes,
+    positiveShowIds: tasteState.positiveShowIds,
+    negativeShowIds: tasteState.negativeShowIds,
+    similarityEmbedding,
+  });
+}
+```
+
+### Recommendation Generation
+
+```typescript
+async function buildRecommendationCandidates(args: {
+  ctx: ActionCtx;
+  positiveShowIds: Id<"shows">[];
+  negativeShowIds: Id<"shows">[];
+  excludedShowIds: Set<Id<"shows">>;
+  theme?: string;
+  limit: number;
+}) {
+  const [positiveEmbeddings, negativeEmbeddings] = await Promise.all([
+    ensureShowEmbeddingsForIds(args.ctx, args.positiveShowIds),
+    ensureShowEmbeddingsForIds(args.ctx, args.negativeShowIds),
+  ]);
+
+  // Compute centroids
+  const positiveCentroid = weightedCentroid(
+    positiveEmbeddings.map((e) => ({ vector: e.similarityEmbedding, weight: 1 }))
+  );
+  const negativeCentroid = weightedCentroid(
+    negativeEmbeddings.map((e) => ({ vector: e.similarityEmbedding, weight: 1 }))
+  );
+
+  const scored = new Map();
+
+  // Vector search from positive centroid
+  if (positiveCentroid) {
+    const similar = await args.ctx.vectorSearch(
+      "showEmbeddings",
+      "by_similarity_embedding",
+      {
+        vector: positiveCentroid,
+        limit: Math.min(args.limit * 5, 80),
+        filter: (q) => q.eq("embeddingVersion", EMBEDDING_VERSION),
+      }
+    );
+
+    for (const item of similar) {
+      if (args.excludedShowIds.has(item.showId)) continue;
+
+      // Penalize similarity to negative centroid
+      const penalty = negativeCentroid
+        ? Math.max(0, cosineSimilarity(item.similarityEmbedding, negativeCentroid)) * 0.3
+        : 0;
+
+      scored.set(item.showId, {
+        score: item._score - penalty,
+        reason: "Based on shows you liked",
+      });
+    }
+  }
+
+  // Optionally blend in theme-based search
+  if (args.theme?.trim()) {
+    const [themeEmbedding] = await batchEmbedTexts({
+      taskType: "RETRIEVAL_QUERY",
+      texts: [{ text: args.theme }],
+    });
+
+    const themed = await args.ctx.vectorSearch(
+      "showEmbeddings",
+      "by_retrieval_embedding",
+      {
+        vector: themeEmbedding,
+        limit: Math.min(args.limit * 4, 60),
+      }
+    );
+
+    for (const item of themed) {
+      if (args.excludedShowIds.has(item.showId)) continue;
+      const existing = scored.get(item.showId);
+      scored.set(item.showId, {
+        score: (existing?.score ?? 0) + item._score * 0.7,
+        reason: "Matched to your theme",
+      });
+    }
+  }
+
+  // Fetch shows and add genre/rating bonuses
+  const candidateShows = await args.ctx.runQuery(
+    internal.embeddings.getShowsByIds,
+    { showIds: Array.from(scored.keys()) }
+  );
+
+  return candidateShows
+    .map((show) => ({
+      show,
+      score:
+        (scored.get(show._id)?.score ?? 0) +
+        genreBonus +
+        ratingBonus,
+      reason: scored.get(show._id)?.reason ?? "Recommended for you",
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, args.limit);
+}
+```
+
+<Info>
+Recommendations are cached for 6 hours per user per theme. The cache is invalidated when watch states or reviews change.
+</Info>
+
+## Similar Shows
+
+"Shows like this" uses direct vector similarity:
+
+```typescript
+export const getSimilarShows = action({
+  args: { showId: v.id("shows"), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const show = await ctx.runQuery(api.shows.get, { showId: args.showId });
+    
+    // Ensure embedding exists
+    let seedEmbedding = await ctx.runQuery(
+      internal.embeddings.getEmbeddingByShowId,
+      { showId: args.showId }
+    );
+    if (!seedEmbedding) {
+      seedEmbedding = await ctx.runAction(
+        internal.embeddings.ensureShowEmbedding,
+        { showId: args.showId }
+      );
+    }
+
+    // Vector search
+    const results = await ctx.vectorSearch(
+      "showEmbeddings",
+      "by_similarity_embedding",
+      {
+        vector: seedEmbedding.similarityEmbedding,
+        limit: Math.min(args.limit * 4, 48),
+      }
+    );
+
+    // Fetch shows and boost by genre overlap + rating
+    const candidateShows = await ctx.runQuery(
+      internal.embeddings.getShowsByIds,
+      { showIds: results.map((r) => r.showId) }
+    );
+
+    return candidateShows
+      .filter((candidate) => candidate._id !== show._id)
+      .map((candidate) => {
+        const genreBonus = overlapRatio(show.genreIds, candidate.genreIds) * 0.12;
+        const ratingBonus = Math.min((candidate.tmdbVoteAverage ?? 0) / 100, 0.08);
+
+        return {
+          showId: candidate._id,
+          title: candidate.title,
+          posterUrl: candidate.posterUrl,
+          score: result._score + genreBonus + ratingBonus,
+          sharedGenres: mapGenreIdsToNames(candidate.genreIds)
+            .filter((g) => mapGenreIdsToNames(show.genreIds).includes(g))
+            .slice(0, 2),
+        };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  },
+});
+```
+
+## Taste Matching
+
+Find users with similar viewing preferences:
+
+```typescript
+export const getSimilarTasteUsers = action({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    
+    // Ensure taste profile exists
+    const profile = await ensureUserTasteProfileInternal(ctx, userId);
+    if (!profile) return [];
+
+    // Vector search on user taste profiles
+    const results = await ctx.vectorSearch(
+      "userTasteProfiles",
+      "by_similarity_embedding",
+      {
+        vector: profile.similarityEmbedding,
+        limit: Math.min(args.limit * 4, 60),
+      }
+    );
+
+    // Fetch users and calculate taste match %
+    const users = await ctx.runQuery(internal.embeddings.getUsersByIds, {
+      userIds: results.map((r) => r.userId),
+    });
+
+    return users
+      .filter((user) => user._id !== userId)
+      .map((user) => ({
+        userId: user._id,
+        username: user.username,
+        displayName: user.displayName,
+        avatarUrl: user.avatarUrl,
+        tastePercent: toTastePercent(result._score),
+        sharedFavoriteShows: buildSharedFavoriteShows({
+          sourceFavoriteShowIds: profile.favoriteShowIds,
+          candidateFavoriteShows: candidateProfile.favoriteShowIds,
+          limit: 3,
+        }),
+      }))
+      .slice(0, args.limit);
+  },
+});
+```
+
+<Tip>
+Taste matching powers "Similar Taste" rails on the home screen and helps users discover new people to follow.
+</Tip>
+
+## Key UI Components
+
+<CardGroup cols={2}>
+  <Card title="Search Screen" icon="magnifying-glass">
+    `/app/(tabs)/search.tsx` - Semantic + lexical search
+  </Card>
+  <Card title="Recommendation Rails" icon="film">
+    `/components/RecommendationRail.tsx` - Horizontal carousels
+  </Card>
+  <Card title="Similar Shows" icon="clone">
+    `/components/SimilarShowCard.tsx` - On show detail pages
+  </Card>
+  <Card title="Taste Match" icon="users">
+    Home screen rail showing users with similar preferences
+  </Card>
+</CardGroup>
+
+## Background Jobs
+
+Embeddings are generated asynchronously:
+
+```typescript
+// Backfill all TMDB shows
+export const startEmbeddingBackfill = internalAction({
+  handler: async (ctx) => {
+    const totalCount = await ctx.runQuery(internal.embeddings.countTmdbShows);
+    const jobId = await ctx.runMutation(internal.embeddings.createEmbeddingJob, {
+      totalCount,
+    });
+
+    await ctx.scheduler.runAfter(
+      0,
+      internal.embeddings.runEmbeddingBackfillBatch,
+      { jobId }
+    );
+
+    return { jobId, status: "queued" };
+  },
+});
+```
+
+<Note>
+Embedding jobs process shows in batches of 20 to stay within Gemini API rate limits.
+</Note>

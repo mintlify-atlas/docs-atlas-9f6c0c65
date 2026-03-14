@@ -1,0 +1,305 @@
+---
+title: Architecture Overview
+description: High-level system architecture and technology choices for Plotlist
+---
+
+Plotlist is a TV-first tracking and discovery app that combines personal tracking, social features, and AI-powered recommendations. The application uses a modern mobile-first architecture with a serverless backend.
+
+## System Architecture
+
+The application follows a client-server architecture with clear separation of concerns:
+
+```mermaid
+graph TD
+    A[Mobile Client] --> B[Convex Backend]
+    B --> C[Convex Database]
+    B --> D[TMDB API]
+    B --> E[Twilio Verify]
+    B --> F[Gemini AI]
+    B --> G[Convex Storage]
+    
+    style A fill:#4F46E5
+    style B fill:#10B981
+    style C fill:#F59E0B
+```
+
+### High-Level Components
+
+<CardGroup cols={2}>
+  <Card title="Client Layer" icon="mobile">
+    Expo + React Native mobile app with file-based routing, realtime data synchronization, and optimistic updates
+  </Card>
+  
+  <Card title="Backend Layer" icon="server">
+    Convex serverless functions providing queries, mutations, actions, and scheduled jobs
+  </Card>
+  
+  <Card title="Data Layer" icon="database">
+    Convex database with realtime subscriptions, full-text search, and vector indexes
+  </Card>
+  
+  <Card title="External Services" icon="cloud">
+    TMDB for show metadata, Twilio for OTP, Gemini for embeddings
+  </Card>
+</CardGroup>
+
+## Technology Stack
+
+### Client Technologies
+
+| Technology | Purpose |
+|------------|----------|
+| **Expo** | Cross-platform mobile framework |
+| **React Native** | Native mobile UI rendering |
+| **Expo Router** | File-based navigation and routing |
+| **NativeWind** | Tailwind CSS for React Native |
+| **Convex React** | Realtime data hooks and state management |
+| **Reanimated** | Performant animations and gestures |
+| **FlashList** | High-performance virtualized lists |
+
+### Backend Technologies
+
+| Technology | Purpose |
+|------------|----------|
+| **Convex** | Serverless backend platform |
+| **Convex Auth** | Authentication and session management |
+| **TypeScript** | Type-safe backend logic |
+| **Cron Jobs** | Scheduled background tasks |
+
+### External Integrations
+
+<Accordion title="TMDB Integration">
+  The Movie Database (TMDB) provides all show metadata including:
+  - Show details (title, overview, cast, crew)
+  - Episode guides and season information
+  - Streaming provider availability
+  - Release calendar data
+  - Search and discovery
+  
+  Data is cached in Convex tables (`tmdbDetailsCache`, `tmdbSearchCache`, `tmdbListCache`) with TTL-based expiration.
+</Accordion>
+
+<Accordion title="Twilio Integration">
+  Twilio Verify handles phone number authentication:
+  - SMS OTP delivery for sign-in
+  - Phone number verification
+  - Rate limiting and fraud protection
+  
+  Integrated via Convex Auth with custom phone provider.
+</Accordion>
+
+<Accordion title="Gemini AI Integration">
+  Google Gemini provides AI capabilities:
+  - Show embeddings for similarity matching
+  - User taste profile embeddings
+  - Semantic search across the catalog
+  - Personalized recommendation generation
+  
+  Uses `gemini-embedding-2-preview` model with 1536 dimensions.
+</Accordion>
+
+## Data Flow
+
+### Client-Server Communication
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Convex
+    participant TMDB
+    participant Gemini
+    
+    Client->>Convex: Subscribe to query
+    Convex-->>Client: Initial data + realtime subscription
+    
+    Client->>Convex: Execute mutation
+    Convex->>Convex: Update database
+    Convex-->>Client: Push updated data
+    
+    Convex->>TMDB: Fetch show metadata
+    TMDB-->>Convex: Return show data
+    Convex->>Convex: Cache response
+    
+    Convex->>Gemini: Generate embeddings
+    Gemini-->>Convex: Return vectors
+    Convex->>Convex: Store in vector index
+```
+
+### Realtime Updates
+
+Convex provides automatic realtime updates:
+
+1. **Client subscribes** to a query via `useQuery()` hook
+2. **Convex sends** initial data snapshot
+3. **Any mutation** that affects the query result triggers an update
+4. **Client receives** incremental updates automatically
+5. **UI re-renders** with new data
+
+This enables features like:
+- Live feed updates when friends post reviews
+- Instant follow/unfollow UI updates
+- Real-time like and comment counts
+- Synchronized watchlist changes
+
+## Request Flow Examples
+
+### Adding a Show to Watchlist
+
+<Steps>
+  <Step title="User Action">
+    User taps "Add to Watchlist" button on a show page
+  </Step>
+  
+  <Step title="Optimistic Update">
+    Client immediately updates UI to show "In Watchlist"
+  </Step>
+  
+  <Step title="Mutation Call">
+    Client calls `watchStates.upsert` mutation with `status: "watchlist"`
+  </Step>
+  
+  <Step title="Backend Processing">
+    Convex mutation:
+    - Creates or updates `watchStates` record
+    - Updates user's `countsWatchlist` field
+    - Triggers realtime update to all subscribed clients
+  </Step>
+  
+  <Step title="Confirmation">
+    Client receives confirmation and reconciles optimistic update
+  </Step>
+</Steps>
+
+### Generating Personalized Recommendations
+
+<Steps>
+  <Step title="Request">
+    User navigates to home screen, triggering recommendation rail query
+  </Step>
+  
+  <Step title="Check Cache">
+    Backend checks `userTasteCaches` for fresh recommendations
+  </Step>
+  
+  <Step title="Generate if Needed">
+    If cache is stale or missing:
+    - Gather user signals (watchlist, reviews, ratings)
+    - Build taste profile embedding
+    - Query vector index for similar shows
+    - Apply ranking and filtering
+    - Cache results with 6-hour TTL
+  </Step>
+  
+  <Step title="Return Results">
+    Serve recommendations to client for display
+  </Step>
+</Steps>
+
+## Background Processing
+
+Convex cron jobs handle scheduled maintenance:
+
+| Job | Frequency | Purpose |
+|-----|-----------|----------|
+| Cleanup expired TMDB cache | Every 6 hours | Remove stale cached API responses |
+| Hot show catalog refresh | Every 6 hours | Update popular shows from TMDB |
+| Hot embedding refresh | Every 6 hours | Regenerate embeddings for trending shows |
+| Hot episode cache refresh | Every 12 hours | Update episode data for active shows |
+| Full show catalog refresh | Weekly (Sunday 9am) | Complete catalog sync |
+| Full embedding refresh | Weekly (Sunday 10:30am) | Regenerate all show embeddings |
+| Full episode cache refresh | Weekly (Sunday 12pm) | Refresh all episode metadata |
+| Tracked release refresh | Every 6 hours | Update upcoming episodes for tracked shows |
+
+See convex/crons.ts:1 for implementation details.
+
+## Security and Privacy
+
+### Authentication
+
+- Phone-based authentication via Convex Auth
+- SMS OTP codes delivered through Twilio Verify
+- Sessions managed by Convex Auth with secure tokens
+- Optional app review bypass for testing (environment-gated)
+
+### Data Privacy
+
+- **Phone numbers** are hashed before storage for contact matching
+- **Contact sync** uses one-way hashes (`CONTACT_HASH_SECRET`)
+- **Raw phone numbers** are never stored for contact discovery
+- **Profile visibility** settings control what data is public
+
+### Rate Limiting
+
+Implemented in `convex/rateLimit.ts` for:
+- Semantic search queries
+- API-heavy operations
+- User-initiated actions
+
+## Deployment Architecture
+
+The application consists of two deployable units:
+
+### Mobile Client
+
+- Built with Expo/EAS Build
+- Deployed to App Store and Google Play
+- Web version available via Expo Web
+- Environment configuration via `.env` file
+
+### Convex Backend
+
+- Deployed to Convex cloud platform
+- Automatic scaling and edge distribution
+- Zero-downtime deployments
+- Environment variables configured in Convex dashboard
+
+## Performance Optimizations
+
+<AccordionGroup>
+  <Accordion title="Client Performance">
+    - **FlashList** for efficient list rendering (thousands of items)
+    - **React Native Reanimated** for 60fps animations on UI thread
+    - **Optimistic updates** for instant UI feedback
+    - **Image caching** via Expo Image with memory management
+  </Accordion>
+  
+  <Accordion title="Backend Performance">
+    - **TMDB response caching** reduces API calls
+    - **Vector indexes** enable fast similarity search
+    - **Database indexes** on common query patterns
+    - **Taste cache** with 6-hour TTL for recommendations
+  </Accordion>
+  
+  <Accordion title="Data Transfer">
+    - **Incremental updates** via Convex realtime subscriptions
+    - **Paginated queries** for large result sets
+    - **Selective field projection** to reduce payload size
+  </Accordion>
+</AccordionGroup>
+
+## Scalability Considerations
+
+The architecture is designed to scale:
+
+- **Serverless functions** scale automatically with load
+- **Vector search** handled by Convex's optimized indexes
+- **Background jobs** process data in configurable batches
+- **Caching layers** reduce external API dependencies
+- **Realtime subscriptions** managed efficiently by Convex
+
+## Development Workflow
+
+See the [Development Setup](/development/setup) guide for local development setup.
+
+Key commands:
+
+```bash
+# Start Convex backend
+npx convex dev
+
+# Run mobile app
+npm start
+
+# Regenerate types
+npm run convex:codegen
+```

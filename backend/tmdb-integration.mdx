@@ -1,0 +1,632 @@
+---
+title: TMDB Integration
+description: TV show metadata, episode data, and streaming provider integration with The Movie Database
+---
+
+The TMDB integration powers all show metadata, search, discovery, and episode tracking by interfacing with The Movie Database (TMDB) API.
+
+## Overview
+
+The integration provides:
+- Show search and discovery
+- Extended show details with cast, crew, and videos
+- Season and episode metadata
+- Streaming provider availability
+- Background import jobs for catalog seeding
+- Multi-layer caching with adaptive TTLs
+
+## Configuration
+
+### Environment Variables
+
+<ParamField path="TMDB_API_KEY" type="string" required>
+  Your TMDB API key from https://www.themoviedb.org/settings/api
+</ParamField>
+
+<ParamField path="TMDB_BASE_URL" type="string" default="https://api.themoviedb.org/3">
+  Override the TMDB API base URL (useful for proxies)
+</ParamField>
+
+```typescript
+function getTmdbApiKey() {
+  const apiKey = process.env.TMDB_API_KEY;
+  if (!apiKey) {
+    throw new Error("Missing TMDB_API_KEY env var");
+  }
+  return apiKey;
+}
+```
+
+From `convex/shows.ts:157-163`
+
+## Search and Discovery
+
+### Search Catalog
+
+Search shows using vector embeddings:
+
+```typescript
+import { api } from "./_generated/api";
+
+const results = await ctx.runAction(api.shows.searchCatalog, {
+  text: "sci-fi mystery",
+});
+```
+
+Uses the embeddings system for semantic search. Returns up to 12 results.
+
+From `convex/shows.ts:329-337`
+
+### Get TMDB List
+
+Fetch curated lists by category:
+
+```typescript
+import { api } from "./_generated/api";
+
+const shows = await ctx.runAction(api.shows.getTmdbList, {
+  category: "popular",
+  limit: 20,
+  page: 1,
+});
+```
+
+<ParamField path="category" type="enum" required>
+  List category:
+  - `"popular"` - Trending shows
+  - `"top_rated"` - Highest rated
+  - `"on_the_air"` - Currently airing
+  - `"genre_drama"` - Drama genre
+  - `"genre_comedy"` - Comedy genre
+  - `"genre_sci_fi"` - Sci-Fi & Fantasy
+  - `"netflix"` - Netflix originals
+  - `"apple_tv"` - Apple TV+ originals
+  - `"max"` - Max originals
+  - `"disney_plus"` - Disney+ originals
+  - `"hulu"` - Hulu originals
+  - `"prime_video"` - Prime Video originals
+</ParamField>
+
+<ParamField path="limit" type="number" default={20}>
+  Max results (1-20)
+</ParamField>
+
+<ParamField path="page" type="number" default={1}>
+  Page number for pagination
+</ParamField>
+
+<ResponseField name="results" type="array">
+  Array of show objects with `externalSource`, `externalId`, `title`, `year`, `overview`, `posterUrl`, `voteAverage`
+</ResponseField>
+
+From `convex/shows.ts:356-469`
+
+### Ingest From Catalog
+
+Add a show to the database from TMDB:
+
+```typescript
+import { api } from "./_generated/api";
+
+const showId = await ctx.runAction(api.shows.ingestFromCatalog, {
+  externalSource: "tmdb",
+  externalId: "1396", // Breaking Bad
+  title: "Breaking Bad",
+  year: 2008,
+  posterUrl: "https://image.tmdb.org/t/p/w500/...",
+});
+```
+
+<ParamField path="externalSource" type="string" required>
+  Must be `"tmdb"`
+</ParamField>
+
+<ParamField path="externalId" type="string" required>
+  TMDB show ID
+</ParamField>
+
+<ParamField path="title" type="string">
+  Show title (fetched from API if not provided)
+</ParamField>
+
+<ParamField path="year" type="number">
+  First air year
+</ParamField>
+
+<ParamField path="posterUrl" type="string">
+  Poster image URL
+</ParamField>
+
+Automatically schedules embedding generation for the show.
+
+From `convex/shows.ts:472-560`
+
+## Show Details
+
+### Get Extended Details
+
+Fetch comprehensive show metadata:
+
+```typescript
+import { api } from "./_generated/api";
+
+const details = await ctx.runAction(api.shows.getExtendedDetails, {
+  externalId: "1396",
+});
+```
+
+<ParamField path="externalId" type="string" required>
+  TMDB show ID
+</ParamField>
+
+<ResponseField name="tagline" type="string | null">
+  Show tagline
+</ResponseField>
+
+<ResponseField name="createdBy" type="array">
+  Show creators with `id`, `name`, `profilePath`
+</ResponseField>
+
+<ResponseField name="genres" type="array">
+  Genre objects from TMDB
+</ResponseField>
+
+<ResponseField name="networks" type="array">
+  Network/platform objects
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Show status: `"Returning Series"`, `"Ended"`, `"Canceled"`, etc.
+</ResponseField>
+
+<ResponseField name="numberOfSeasons" type="number">
+  Total season count
+</ResponseField>
+
+<ResponseField name="numberOfEpisodes" type="number">
+  Total episode count
+</ResponseField>
+
+<ResponseField name="episodeRunTime" type="number | null">
+  Typical episode runtime in minutes
+</ResponseField>
+
+<ResponseField name="voteAverage" type="number">
+  TMDB rating (0-10)
+</ResponseField>
+
+<ResponseField name="voteCount" type="number">
+  Number of votes
+</ResponseField>
+
+<ResponseField name="seasons" type="array">
+  Season metadata with `season_number`, `air_date`, etc.
+</ResponseField>
+
+<ResponseField name="cast" type="array">
+  Top 20 cast members
+</ResponseField>
+
+<ResponseField name="crew" type="array">
+  Key crew (creators, directors, writers, producers)
+</ResponseField>
+
+<ResponseField name="videos" type="array">
+  Trailers and teasers (YouTube keys)
+</ResponseField>
+
+<ResponseField name="watchProviders" type="array">
+  Streaming availability with deep links
+</ResponseField>
+
+<ResponseField name="contentRating" type="string | null">
+  US content rating (TV-MA, TV-14, etc.)
+</ResponseField>
+
+<ResponseField name="imdbId" type="string | null">
+  IMDb ID for cross-referencing
+</ResponseField>
+
+<Note>
+**Rate Limited**: 30 requests per minute per user
+</Note>
+
+From `convex/shows.ts:855-867`
+
+### Get Season Details
+
+Fetch episode list for a season:
+
+```typescript
+import { api } from "./_generated/api";
+
+const season = await ctx.runAction(api.shows.getSeasonDetails, {
+  externalId: "1396",
+  seasonNumber: 1,
+});
+```
+
+<ParamField path="externalId" type="string" required>
+  TMDB show ID
+</ParamField>
+
+<ParamField path="seasonNumber" type="number" required>
+  Season number (1-indexed)
+</ParamField>
+
+<ResponseField name="id" type="number">
+  TMDB season ID
+</ResponseField>
+
+<ResponseField name="seasonNumber" type="number">
+  Season number
+</ResponseField>
+
+<ResponseField name="name" type="string">
+  Season name (e.g., "Season 1")
+</ResponseField>
+
+<ResponseField name="overview" type="string | null">
+  Season description
+</ResponseField>
+
+<ResponseField name="airDate" type="string | null">
+  First air date (YYYY-MM-DD)
+</ResponseField>
+
+<ResponseField name="posterPath" type="string | null">
+  Season poster URL
+</ResponseField>
+
+<ResponseField name="episodeCount" type="number">
+  Number of episodes
+</ResponseField>
+
+<ResponseField name="voteAverage" type="number | null">
+  Computed average rating for season
+</ResponseField>
+
+<ResponseField name="episodes" type="array">
+  Episode objects with:
+  - `id`, `name`, `episodeNumber`, `seasonNumber`
+  - `airDate`, `runtime`, `overview`
+  - `stillPath` (episode thumbnail)
+  - `voteAverage`, `voteCount`
+  - `crew` (directors, writers)
+  - `guestStars` (top 5)
+</ResponseField>
+
+<Note>
+**Rate Limited**: 30 requests per minute per user
+
+**Adaptive Cache**: Recent seasons (last 6 months) cached for 7 days, older seasons for 180 days
+</Note>
+
+From `convex/shows.ts:886-914`
+
+## Streaming Providers
+
+The system extracts streaming availability from multiple sources:
+
+### Provider Extraction
+
+```typescript
+// 1. Fetch TMDB watch providers API
+const providersUrl = tmdbUrl(
+  `/tv/${externalId}/watch/providers?api_key=${apiKey}`,
+);
+
+// 2. Scrape deep links from TMDB watch page
+const watchPageUrl = `https://www.themoviedb.org/tv/${externalId}/watch?locale=US`;
+
+// 3. Extract JustWatch URLs
+function extractProviderTitleUrls(html: string) {
+  const urls = new Map<string, string>();
+  const matches = html.match(/https:\/\/click\.justwatch\.com\/a\?[^"' ]+/g) ?? [];
+
+  for (const clickUrl of matches) {
+    const wrappedUrl = new URL(clickUrl);
+    const directUrl = wrappedUrl.searchParams.get("r");
+    const unwrappedUrl = unwrapProviderUrl(decodeURIComponent(directUrl));
+    const providerName = getProviderNameForUrl(unwrappedUrl);
+    if (providerName) {
+      urls.set(providerName, unwrappedUrl);
+    }
+  }
+
+  return urls;
+}
+```
+
+From `convex/shows.ts:210-233`
+
+### Supported Providers
+
+Only major streaming services are included:
+
+```typescript
+const MAJOR_STREAMING_PROVIDER_IDS = new Set([
+  8,    // Netflix
+  9,    // Prime Video
+  15,   // Hulu
+  337,  // Disney+
+  350,  // Apple TV+
+  386,  // Peacock (Premium)
+  387,  // Peacock
+  1899, // Max
+]);
+```
+
+From `convex/shows.ts:12`
+
+### Provider Response Format
+
+```typescript
+watchProviders: [
+  {
+    id: 8,
+    name: "Netflix",
+    logoUrl: "https://image.tmdb.org/t/p/w92/...",
+    availability: "Stream",
+    deepLinkUrl: "https://www.netflix.com/title/...",
+  },
+]
+```
+
+From `convex/shows.ts:830-838`
+
+## Background Import Jobs
+
+### Top TV Import
+
+Seeds the database with popular shows from TMDB:
+
+```typescript
+import { internal } from "./_generated/api";
+
+const result = await ctx.runAction(internal.tmdbImport.startTopTvImport, {
+  targetCount: 10000,
+  pagesPerBatch: 10,
+});
+
+// { jobId: Id<"tmdbImportJobs">, status: "queued" }
+```
+
+<ParamField path="targetCount" type="number" default={10000}>
+  Number of shows to import (max 10,000)
+</ParamField>
+
+<ParamField path="pagesPerBatch" type="number" default={10}>
+  TMDB pages per batch (each page = 20 shows)
+</ParamField>
+
+The job:
+1. Fetches shows sorted by popularity
+2. Processes in batches of 10 pages
+3. Upserts show metadata
+4. Resumes from checkpoint on failure
+
+From `convex/tmdbImport.ts:390-410`
+
+### Episode Cache Backfill
+
+Pre-caches season data for top shows:
+
+```typescript
+import { internal } from "./_generated/api";
+
+const result = await ctx.runAction(internal.tmdbEpisodes.startEpisodeCacheBackfill, {
+  targetShowCount: 5000,
+  batchSize: 5,
+});
+
+// { jobId: Id<"tmdbEpisodeCacheJobs">, status: "queued", totalShowCount: 8432 }
+```
+
+<ParamField path="targetShowCount" type="number" default={10000}>
+  Number of shows to cache
+</ParamField>
+
+<ParamField path="batchSize" type="number" default={5}>
+  Shows processed per batch (1-10)
+</ParamField>
+
+The job:
+1. Sorts shows by popularity and vote count
+2. Excludes news, talk shows, and reality TV (genres 10763, 10764, 10766, 10767)
+3. Fetches all seasons for each show
+4. Caches season details with adaptive TTL
+5. Tracks cached/skipped/failed counts
+
+From `convex/tmdbEpisodes.ts:369-397`
+
+### Job Status Tracking
+
+Both job types store progress in dedicated tables:
+
+```typescript
+tmdbImportJobs: defineTable({
+  kind: v.literal("top_tv"),
+  status: v.union(
+    v.literal("queued"),
+    v.literal("running"),
+    v.literal("completed"),
+    v.literal("failed"),
+  ),
+  targetCount: v.number(),
+  pageSize: v.number(),
+  nextPage: v.number(),
+  pagesProcessed: v.number(),
+  showsProcessed: v.number(),
+  totalPages: v.optional(v.number()),
+  error: v.optional(v.string()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+})
+```
+
+From `convex/schema.ts:264-288`
+
+## Caching Strategy
+
+Multi-layer caching minimizes API calls and respects TMDB rate limits.
+
+### Cache Tables
+
+**tmdbSearchCache**
+```typescript
+{
+  query: string,
+  results: any,
+  fetchedAt: number,
+  expiresAt: number,
+}
+```
+
+**tmdbListCache**
+```typescript
+{
+  category: string, // "popular", "netflix", etc.
+  results: any,
+  fetchedAt: number,
+  expiresAt: number,
+}
+```
+
+**tmdbDetailsCache**
+```typescript
+{
+  externalSource: string, // "tmdb" or "tmdb-season"
+  externalId: string,     // Show ID or "showId:season:N"
+  payload: any,
+  fetchedAt: number,
+  expiresAt: number,
+}
+```
+
+From `convex/schema.ts:236-262`
+
+### TTL Configuration
+
+```typescript
+const LIST_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
+const SHOW_DETAILS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const RECENT_SEASON_DETAILS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const ARCHIVE_SEASON_DETAILS_CACHE_TTL_MS = 180 * 24 * 60 * 60 * 1000; // 180 days
+```
+
+From `convex/shows.ts:8-11`
+
+### Adaptive Season Caching
+
+Seasons that aired recently are cached shorter to catch updates:
+
+```typescript
+function getSeasonDetailsCacheTtlMs(airDate?: string | null) {
+  if (!airDate) {
+    return RECENT_SEASON_DETAILS_CACHE_TTL_MS;
+  }
+
+  const airTime = new Date(airDate).getTime();
+  const ageMs = Date.now() - airTime;
+  
+  // Recent seasons (last 6 months): 7 day cache
+  if (ageMs <= 180 * 24 * 60 * 60 * 1000) {
+    return RECENT_SEASON_DETAILS_CACHE_TTL_MS;
+  }
+
+  // Archive seasons: 180 day cache
+  return ARCHIVE_SEASON_DETAILS_CACHE_TTL_MS;
+}
+```
+
+From `convex/shows.ts:165-181`
+
+## Rate Limiting
+
+<Warning>
+TMDB API has rate limits. The integration enforces additional limits to prevent abuse.
+</Warning>
+
+### User Rate Limits
+
+```typescript
+// Show details: 30 requests per minute
+await ctx.runMutation(internal.rateLimit.enforce, {
+  key: `tmdb-details:${userId}`,
+  limit: 30,
+  windowMs: 60_000,
+});
+
+// Season details: 30 requests per minute
+await ctx.runMutation(internal.rateLimit.enforce, {
+  key: `tmdb-season-details:${userId}`,
+  limit: 30,
+  windowMs: 60_000,
+});
+```
+
+From `convex/shows.ts:670-674` and `convex/shows.ts:905-909`
+
+### Background Job Limits
+
+Internal actions bypass user limits but process in controlled batches:
+
+```typescript
+const DEFAULT_PAGES_PER_BATCH = 10; // tmdbImport
+const DEFAULT_SHOWS_PER_BATCH = 5;  // tmdbEpisodes
+```
+
+From `convex/tmdbImport.ts:13` and `convex/tmdbEpisodes.ts:12`
+
+## Example: Full Show Ingestion
+
+```typescript
+import { api, internal } from "./_generated/api";
+
+// 1. Search for a show
+const searchResults = await ctx.runAction(api.shows.searchCatalog, {
+  text: "breaking bad",
+});
+
+// 2. Ingest the show into database
+const showId = await ctx.runAction(api.shows.ingestFromCatalog, {
+  externalSource: "tmdb",
+  externalId: searchResults[0].externalId,
+  title: searchResults[0].title,
+  year: searchResults[0].year,
+  posterUrl: searchResults[0].posterUrl,
+});
+
+// 3. Fetch extended details (with caching)
+const details = await ctx.runAction(api.shows.getExtendedDetails, {
+  externalId: searchResults[0].externalId,
+});
+
+// 4. Load season 1 episodes
+const season1 = await ctx.runAction(api.shows.getSeasonDetails, {
+  externalId: searchResults[0].externalId,
+  seasonNumber: 1,
+});
+
+// 5. Embedding is auto-generated in background
+// 6. Show is now available for watch tracking, reviews, etc.
+```
+
+## Performance Considerations
+
+<Note>
+**Cache First**: Always check cache before hitting TMDB API
+
+**Batch Operations**: Use import jobs for bulk catalog updates
+
+**Adaptive TTLs**: Recent content cached shorter, archive content longer
+
+**Provider Deep Links**: Extracted from scraped HTML, may break if TMDB changes markup
+</Note>
+
+## Related
+
+- [Release Calendar](/backend/release-calendar) - Uses TMDB episode data
+- [Embeddings](/backend/embeddings) - Powers semantic show search
+- [Data Model](/architecture/data-model) - Cache table definitions

@@ -1,0 +1,435 @@
+---
+title: "Authentication"
+description: "Phone-based authentication with Convex Auth"
+icon: "lock"
+---
+
+## Overview
+
+Plotlist uses **Convex Auth** with phone number verification for passwordless authentication. Users sign in with their phone number and receive a one-time code via SMS through Twilio.
+
+## Authentication Flow
+
+<Steps>
+  <Step title="User enters phone number">
+    The phone number is normalized to E.164 format (e.g., `+15551234567`)
+  </Step>
+  
+  <Step title="Verification code sent">
+    A 6-digit OTP is sent via Twilio Verify service
+  </Step>
+  
+  <Step title="User enters code">
+    The code is verified against Twilio's verification service
+  </Step>
+  
+  <Step title="Account created or retrieved">
+    - If account exists: User is signed in
+    - If new user: Account is created and user is signed in
+  </Step>
+  
+  <Step title="Profile ensured">
+    The `ensureProfile` mutation creates or updates the user profile
+  </Step>
+</Steps>
+
+## Authentication Setup
+
+### Convex Auth Configuration
+
+The auth system is configured in `convex/auth.ts` using Convex Auth with a custom phone provider:
+
+```typescript convex/auth.ts
+import { createAccount, convexAuth, retrieveAccount } from "@convex-dev/auth/server";
+import { ConvexCredentials } from "@convex-dev/auth/providers/ConvexCredentials";
+import { normalizePhoneNumber, verifyPhoneVerificationCode } from "./phone";
+
+export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
+  providers: [
+    ConvexCredentials({
+      id: "phone",
+      authorize: async (credentials, ctx) => {
+        // Validate phone number format
+        if (typeof credentials.phone !== "string") {
+          throw new Error("Enter a valid phone number");
+        }
+        if (typeof credentials.code !== "string") {
+          throw new Error("Enter the verification code we sent you.");
+        }
+
+        const normalizedPhone = normalizePhoneNumber(credentials.phone);
+        if (!normalizedPhone) {
+          throw new Error("Enter a valid phone number");
+        }
+
+        // Verify the code with Twilio
+        const isVerified = await verifyPhoneVerificationCode(
+          normalizedPhone,
+          credentials.code,
+        );
+        if (!isVerified) {
+          return null;
+        }
+
+        // Try to retrieve existing account
+        try {
+          const { user } = await retrieveAccount(ctx, {
+            provider: "phone",
+            account: { id: normalizedPhone },
+          });
+          return { userId: user._id };
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== "InvalidAccountId") {
+            throw error;
+          }
+        }
+
+        // Create new account
+        const now = Date.now();
+        const { user } = await createAccount(ctx, {
+          provider: "phone",
+          account: { id: normalizedPhone },
+          profile: {
+            name: normalizedPhone,
+            phone: normalizedPhone,
+            phoneVerificationTime: now,
+            createdAt: now,
+            lastSeenAt: now,
+          },
+          shouldLinkViaPhone: true,
+        });
+
+        return { userId: user._id };
+      },
+    }),
+  ],
+});
+```
+
+### Auth Config
+
+The `convex/auth.config.ts` file configures the auth domain:
+
+```typescript convex/auth.config.ts
+export default {
+  providers: [
+    {
+      domain: process.env.CONVEX_SITE_URL,
+      applicationID: "convex",
+    },
+  ],
+};
+```
+
+## Exported Auth Functions
+
+### auth
+
+**Type:** `HttpRouter`
+
+HTTP endpoint for auth operations. Must be registered in `convex/http.ts`.
+
+### signIn
+
+**Type:** `MutationBuilder`
+
+Mutation to authenticate a user.
+
+<ParamField path="provider" type="string" required>
+  The provider ID (use `"phone"` for phone authentication)
+</ParamField>
+
+<ParamField path="credentials" type="object" required>
+  Authentication credentials
+  
+  <ParamField path="phone" type="string" required>
+    Phone number (will be normalized to E.164 format)
+  </ParamField>
+  
+  <ParamField path="code" type="string" required>
+    6-digit verification code from SMS
+  </ParamField>
+</ParamField>
+
+<ResponseField name="signingIn" type="boolean">
+  Whether the sign-in was successful
+</ResponseField>
+
+### signOut
+
+**Type:** `MutationBuilder`
+
+Mutation to sign out the current user.
+
+### isAuthenticated
+
+**Type:** `QueryBuilder`
+
+Query that returns whether the current user is authenticated.
+
+<ResponseField name="isAuthenticated" type="boolean">
+  `true` if user is authenticated, `false` otherwise
+</ResponseField>
+
+## Client-Side Authentication
+
+### Auth Storage
+
+Plotlist uses platform-specific secure storage for auth tokens via `lib/authStorage.ts`:
+
+- **Web:** `localStorage`
+- **Native (iOS/Android):** Expo SecureStore (with in-memory fallback)
+
+```typescript lib/authStorage.ts
+import { Platform } from "react-native";
+import type { TokenStorage } from "@convex-dev/auth/react";
+
+const service = "plotlist";
+
+// Sanitize key for SecureStore
+function sanitizeKey(key: string) {
+  return key.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+// Web fallback using localStorage
+const webStorage: TokenStorage = {
+  getItem: async (key) => {
+    if (typeof window === "undefined") return null;
+    return window.localStorage.getItem(sanitizeKey(key));
+  },
+  setItem: async (key, value) => {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(sanitizeKey(key), value);
+  },
+  removeItem: async (key) => {
+    if (typeof window === "undefined") return;
+    window.localStorage.removeItem(sanitizeKey(key));
+  },
+};
+
+export const authStorage: TokenStorage =
+  Platform.OS === "web" ? webStorage : createNativeStorage();
+```
+
+### Clear Auth Tokens
+
+Helper function to force sign-out by clearing all auth tokens:
+
+```typescript
+export async function clearAuthTokens() {
+  const keys = [
+    "__convexAuthJWT_plotlist",
+    "__convexAuthRefreshToken_plotlist",
+    "__convexAuthOAuthVerifier_plotlist",
+  ];
+  for (const key of keys) {
+    await authStorage.removeItem(key);
+  }
+}
+```
+
+## AuthGate Component
+
+The `AuthGate` component handles authentication state and routing in the React Native app.
+
+### Features
+
+- **Route Protection:** Redirects unauthenticated users to sign-in
+- **Onboarding Flow:** Manages multi-step onboarding (profile → follow → shows)
+- **Profile Initialization:** Ensures user profile exists after authentication
+- **Token Recovery:** Handles auth failures and token clearing
+
+### Usage
+
+```tsx app/_layout.tsx
+import { AuthGate } from "../components/AuthGate";
+
+export default function RootLayout() {
+  return (
+    <ConvexProvider client={convex}>
+      <ConvexAuthProvider storage={authStorage}>
+        <AuthGate>
+          <Stack />
+        </AuthGate>
+      </ConvexAuthProvider>
+    </ConvexProvider>
+  );
+}
+```
+
+### Implementation Details
+
+```typescript components/AuthGate.tsx
+export function AuthGate({ children }: { children: ReactNode }) {
+  const { isAuthenticated, isLoading } = useConvexAuth();
+  const router = useRouter();
+  const ensureProfile = useMutation(api.users.ensureProfile);
+  const me = useQuery(api.users.me, isAuthenticated ? {} : "skip");
+
+  // Route protection
+  useEffect(() => {
+    if (isLoading || isProfileLoading) return;
+
+    if (!isAuthenticated && !inAuthGroup && Platform.OS !== "web") {
+      router.replace("/sign-in");
+      return;
+    }
+
+    if (isAuthenticated && needsOnboarding && !onExpectedOnboardingScreen) {
+      router.replace(ONBOARDING_ROUTES[onboardingStep]);
+      return;
+    }
+
+    if (isAuthenticated && (inAuthGroup || atRoot)) {
+      router.replace("/home");
+    }
+  }, [isAuthenticated, isLoading, pathname]);
+
+  // Ensure profile exists
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    
+    ensureProfile({})
+      .catch(async (error) => {
+        await clearAuthTokens();
+        router.replace("/sign-in");
+      });
+  }, [isAuthenticated]);
+
+  if (isLoading || isProfileLoading) {
+    return <LoadingScreen />;
+  }
+
+  return <>{children}</>;
+}
+```
+
+## Sign-In Screen
+
+The sign-in screen is located at `app/(auth)/sign-in.tsx` and implements a two-step flow:
+
+### Step 1: Phone Number Entry
+
+```tsx
+const handleSend = async () => {
+  const n = normalizePhoneNumber(phone);
+  if (!n) {
+    Alert.alert("Invalid number", "Enter a valid phone number to continue.");
+    return;
+  }
+  
+  await startVerification({ phone: n });
+  setPhone(formatPhoneNumber(n));
+  setStep("code");
+  setSecondsRemaining(30);
+};
+```
+
+### Step 2: Code Verification
+
+```tsx
+const handleVerify = async (submitted?: string) => {
+  const c = submitted ?? code;
+  const n = normalizePhoneNumber(phone);
+  
+  if (!n || c.length < CODE_LEN) {
+    Alert.alert("Missing code", "Enter the 6-digit code we sent you.");
+    return;
+  }
+  
+  const result = await signIn("phone", { phone: n, code: c });
+  if (!result.signingIn) {
+    Alert.alert(
+      "Verification failed",
+      "That code was invalid or expired. Request a new code and try again."
+    );
+  }
+};
+```
+
+## Session Management
+
+Convex Auth handles session management automatically:
+
+- **JWT Tokens:** Stored securely via `authStorage`
+- **Refresh Tokens:** Automatically refreshed when expired
+- **Token Lifecycle:** Managed by Convex Auth React hooks
+
+### Getting Current User
+
+Use the `useConvexAuth` hook to check authentication state:
+
+```tsx
+import { useConvexAuth } from "convex/react";
+
+function MyComponent() {
+  const { isAuthenticated, isLoading } = useConvexAuth();
+  
+  if (isLoading) return <LoadingScreen />;
+  if (!isAuthenticated) return <SignInPrompt />;
+  
+  return <AuthenticatedContent />;
+}
+```
+
+### Querying User Data
+
+```tsx
+import { useQuery } from "convex/react";
+import { api } from "../convex/_generated/api";
+
+function UserProfile() {
+  const me = useQuery(api.users.me);
+  
+  if (!me) return null;
+  
+  return (
+    <View>
+      <Text>{me.displayName}</Text>
+      <Text>{me.username}</Text>
+    </View>
+  );
+}
+```
+
+## Security Considerations
+
+<Warning>
+  **Phone Number Privacy:** Phone numbers are normalized and hashed using HMAC-SHA256 before being used for contact matching. The `CONTACT_HASH_SECRET` environment variable must be set.
+</Warning>
+
+<Warning>
+  **Rate Limiting:** Phone verification is rate-limited to 5 attempts per 10 minutes per phone number to prevent abuse.
+</Warning>
+
+<Warning>
+  **Token Security:** On native platforms, auth tokens are stored in the device's secure enclave (Keychain on iOS, Keystore on Android) via Expo SecureStore.
+</Warning>
+
+## Environment Variables
+
+Required environment variables for authentication:
+
+```bash .env
+# Convex Auth
+CONVEX_SITE_URL=https://your-app.convex.site
+
+# Twilio (for phone verification)
+TWILIO_ACCOUNT_SID=your_account_sid
+TWILIO_AUTH_TOKEN=your_auth_token
+TWILIO_VERIFY_SERVICE_SID=your_verify_service_sid
+
+# Security
+CONTACT_HASH_SECRET=your_random_secret
+
+# Optional: App Review bypass
+ALLOW_APP_REVIEW_OTP_BYPASS=true
+APP_REVIEW_TEST_PHONE=+15551234567
+APP_REVIEW_TEST_CODE=123456
+```
+
+## Related Documentation
+
+- [Phone Verification](/backend/phone-verification) - Phone number validation and OTP handling
+- [Architecture Overview](/architecture/overview) - System architecture and design
+- [Data Model](/architecture/data-model) - Database schema and relationships

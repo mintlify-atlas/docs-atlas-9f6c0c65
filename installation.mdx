@@ -1,0 +1,395 @@
+---
+title: Installation
+description: Detailed installation and configuration guide for Plotlist
+---
+
+# Installation
+
+This guide covers the complete installation and configuration process for Plotlist, including all external services and dependencies.
+
+## System Requirements
+
+### Required Software
+
+- **Node.js** v16 or later
+- **npm** (comes with Node.js)
+- **Git** for version control
+
+### Platform-Specific Requirements
+
+<Tabs>
+  <Tab title="iOS Development">
+    - **macOS** (required for iOS development)
+    - **Xcode** (latest version recommended)
+    - **iOS Simulator** (included with Xcode)
+    - **CocoaPods** (usually installed automatically by Expo)
+  </Tab>
+  <Tab title="Android Development">
+    - **Android Studio**
+    - **Android SDK** (API level 21 or higher)
+    - **Android Emulator** or physical device with USB debugging enabled
+    - **Java Development Kit (JDK)** 11 or later
+  </Tab>
+  <Tab title="Web Development">
+    - Any modern web browser
+    - No additional requirements
+  </Tab>
+</Tabs>
+
+## Step 1: Install Dependencies
+
+Clone the repository and install all Node.js dependencies:
+
+<CodeGroup>
+```bash npm
+git clone <repository-url>
+cd plotlist
+npm install
+```
+
+```bash yarn
+git clone <repository-url>
+cd plotlist
+yarn install
+```
+
+```bash pnpm
+git clone <repository-url>
+cd plotlist
+pnpm install
+```
+</CodeGroup>
+
+This installs all required packages including:
+
+- **Expo** (~54.0.33) - Cross-platform development framework
+- **React Native** (0.81.5) - Mobile app framework
+- **Convex** (^1.31.7) - Backend and database
+- **Convex Auth** (^0.0.90) - Authentication
+- **NativeWind** (^4.2.1) - Tailwind for React Native
+- **React Native Reanimated** (~4.1.1) - Animations
+- **FlashList** (2.0.2) - High-performance lists
+
+## Step 2: Set Up Convex
+
+Convex is the backend platform that powers Plotlist's database, realtime queries, and serverless functions.
+
+### Create a Convex Project
+
+1. Sign up for a free account at [convex.dev](https://convex.dev)
+2. Install the Convex CLI (if not already installed):
+
+```bash
+npm install -g convex
+```
+
+### Initialize Convex
+
+Run the Convex development server:
+
+```bash
+npx convex dev
+```
+
+This will:
+- Prompt you to create a new Convex project (or select an existing one)
+- Deploy your schema and functions to Convex
+- Generate typed client APIs in `convex/_generated`
+- Provide your deployment URL
+
+<Note>
+Keep the Convex dev server running during development. It will automatically redeploy when you make changes to files in the `convex/` directory.
+</Note>
+
+### Save Your Convex URL
+
+After running `npx convex dev`, you'll receive a deployment URL like:
+
+```
+https://your-project.convex.cloud
+```
+
+Save this URL - you'll need it in the next step.
+
+## Step 3: Configure Environment Variables
+
+Create a `.env` file from the example:
+
+```bash
+cp .env.example .env
+```
+
+Now configure the following environment variables:
+
+### Required Variables
+
+#### Convex Deployment URL
+
+```bash .env
+EXPO_PUBLIC_CONVEX_URL=https://your-project.convex.cloud
+```
+
+Get this from the Convex dashboard or from the output of `npx convex dev`.
+
+#### TMDB API Key
+
+```bash .env
+TMDB_API_KEY=your_tmdb_api_key
+```
+
+TMDB (The Movie Database) provides show metadata, search, details, and release data.
+
+**How to get it:**
+1. Create a free account at [themoviedb.org](https://www.themoviedb.org/)
+2. Go to Settings → API
+3. Request an API key (choose "Developer" option)
+4. Copy your API key (v3 auth)
+
+#### Twilio Credentials
+
+```bash .env
+TWILIO_ACCOUNT_SID=your_account_sid
+TWILIO_AUTH_TOKEN=your_auth_token
+TWILIO_VERIFY_SERVICE_SID=your_verify_service_sid
+```
+
+Twilio Verify is used for phone-based OTP authentication.
+
+**How to get them:**
+1. Sign up for a free account at [twilio.com](https://www.twilio.com/)
+2. Go to the [Twilio Console](https://console.twilio.com/)
+3. Copy your **Account SID** and **Auth Token** from the dashboard
+4. Create a new **Verify Service**:
+   - Navigate to Verify → Services
+   - Click "Create new Service"
+   - Copy the **Service SID**
+
+<Warning>
+Without Twilio credentials, phone authentication will not work and users won't be able to sign in.
+</Warning>
+
+#### Contact Hash Secret
+
+```bash .env
+CONTACT_HASH_SECRET=your_random_secret_string
+```
+
+This secret is used to hash normalized phone numbers before contact snapshots are stored (for privacy-preserving contact sync).
+
+**How to generate it:**
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### Optional Variables
+
+#### Gemini API Key (for AI features)
+
+```bash .env
+GEMINI_API_KEY=your_gemini_api_key
+```
+
+Gemini powers embeddings for personalized recommendations and semantic search.
+
+**How to get it:**
+1. Go to [Google AI Studio](https://aistudio.google.com/)
+2. Sign in with your Google account
+3. Click "Get API Key"
+4. Create a new API key
+
+<Info>
+Without a Gemini API key, AI recommendations and semantic search features will be unavailable, but the rest of the app will work normally.
+</Info>
+
+#### App Review / Testing Flags
+
+```bash .env
+ALLOW_APP_REVIEW_OTP_BYPASS=false
+APP_REVIEW_TEST_PHONE=+1234567890
+APP_REVIEW_TEST_CODE=123456
+```
+
+These optional flags allow bypassing phone verification during App Review or testing.
+
+<Warning>
+Only enable `ALLOW_APP_REVIEW_OTP_BYPASS` in development or for App Store review. Never enable this in production.
+</Warning>
+
+### Complete .env Example
+
+```bash .env
+# Required
+EXPO_PUBLIC_CONVEX_URL=https://your-project.convex.cloud
+TMDB_API_KEY=your_tmdb_api_key_here
+TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_AUTH_TOKEN=your_auth_token_here
+TWILIO_VERIFY_SERVICE_SID=VAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+CONTACT_HASH_SECRET=your_random_secret_string_here
+
+# Optional - AI Features
+GEMINI_API_KEY=your_gemini_api_key_here
+
+# Optional - Testing
+ALLOW_APP_REVIEW_OTP_BYPASS=false
+APP_REVIEW_TEST_PHONE=
+APP_REVIEW_TEST_CODE=
+```
+
+## Step 4: Run the App
+
+### Start Development Servers
+
+You need two terminal windows:
+
+**Terminal 1 - Convex:**
+```bash
+npx convex dev
+```
+
+**Terminal 2 - Expo:**
+```bash
+npm start
+```
+
+### Launch on Your Platform
+
+<CodeGroup>
+```bash iOS
+npm run ios
+```
+
+```bash Android
+npm run android
+```
+
+```bash Web
+npm run web
+```
+</CodeGroup>
+
+## Step 5: Verify Your Installation
+
+### Check Database Connection
+
+1. Open the app
+2. You should see the authentication screen
+3. Check the Convex dashboard - you should see your deployed functions
+
+### Test Authentication
+
+1. Enter a phone number
+2. You should receive an OTP via Twilio
+3. Enter the code to sign in
+
+<Tip>
+If you enabled `ALLOW_APP_REVIEW_OTP_BYPASS`, you can use the test phone number and code from your `.env` file to bypass actual SMS delivery.
+</Tip>
+
+### Test Core Features
+
+- **Search for shows** - Verify TMDB integration
+- **Add a show to your watchlist** - Verify Convex mutations
+- **View the home feed** - Verify Convex queries
+- **Check recommendations** (if Gemini is configured) - Verify AI features
+
+## Development Scripts Reference
+
+| Script | Command | Description |
+|--------|---------|-------------|
+| Start Expo | `npm start` | Launch Expo dev server |
+| iOS | `npm run ios` | Launch iOS simulator |
+| Android | `npm run android` | Launch Android emulator |
+| Web | `npm run web` | Launch in browser |
+| Convex | `npm run convex` | Start Convex dev mode |
+| Codegen | `npm run convex:codegen` | Regenerate Convex types |
+| Type Check | `npm run typecheck` | Run TypeScript compiler |
+| Lint | `npm run lint` | Run ESLint |
+| Test | `npm run test` | Run Jest tests |
+| Full Check | `npm run check` | Run typecheck + lint + tests |
+
+## Troubleshooting
+
+### "Cannot find module 'convex/_generated'" error
+
+**Solution:** Run Convex dev at least once to generate types:
+
+```bash
+npx convex dev
+```
+
+The `convex/_generated` folder ships with a minimal placeholder. Running `npx convex dev` regenerates the full typed client.
+
+### TMDB API requests failing
+
+**Possible causes:**
+- Invalid API key
+- API key not activated (can take a few minutes after creation)
+- Rate limit exceeded (free tier has limits)
+
+**Solution:** Verify your API key in the [TMDB Settings](https://www.themoviedb.org/settings/api).
+
+### Twilio OTP not sending
+
+**Possible causes:**
+- Invalid credentials
+- Twilio trial account limitations (can only send to verified numbers)
+- Incorrect Verify Service SID
+
+**Solution:** 
+- Check your credentials in the [Twilio Console](https://console.twilio.com/)
+- For trial accounts, verify the recipient phone number in Twilio
+- Ensure you're using the **Verify Service SID**, not your Account SID
+
+### Gemini API errors
+
+**Possible causes:**
+- Invalid API key
+- API quota exceeded
+- API not enabled
+
+**Solution:** Check your API key and quota in [Google AI Studio](https://aistudio.google.com/).
+
+### Metro bundler issues
+
+**Solution:** Clear cache and restart:
+
+```bash
+npm start -- --clear
+```
+
+### Build errors after pulling changes
+
+**Solution:** Clean and reinstall:
+
+```bash
+rm -rf node_modules
+npm install
+npx convex dev
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Follow the quick setup guide
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    Learn about the app architecture
+  </Card>
+  <Card title="Database Schema" icon="database" href="/architecture/data-model">
+    Explore the Convex data model
+  </Card>
+  <Card title="Development Guide" icon="code" href="/development">
+    Best practices for contributing
+  </Card>
+</CardGroup>
+
+## Additional Resources
+
+- [Convex Documentation](https://docs.convex.dev/)
+- [Expo Documentation](https://docs.expo.dev/)
+- [React Native Documentation](https://reactnative.dev/)
+- [TMDB API Documentation](https://developers.themoviedb.org/3)
+- [Twilio Verify Documentation](https://www.twilio.com/docs/verify/api)
+- [Gemini API Documentation](https://ai.google.dev/docs)

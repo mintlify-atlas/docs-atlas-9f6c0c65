@@ -1,0 +1,386 @@
+---
+title: Tracking
+description: Track shows across watchlist, watching, completed, and dropped states with episode-level progress tracking
+---
+
+## Overview
+
+Plotlist's tracking system helps users organize their TV show library with four distinct states: **watchlist**, **watching**, **completed**, and **dropped**. The system includes granular episode-level progress tracking, automatic status transitions, and real-time updates across the app.
+
+<CardGroup cols={2}>
+  <Card title="Watch States" icon="list-check">
+    Four status categories to organize your shows
+  </Card>
+  <Card title="Episode Progress" icon="tv">
+    Track individual episodes and season completion
+  </Card>
+  <Card title="Watch Logs" icon="clock-rotate-left">
+    Automatic activity feed entries for tracking history
+  </Card>
+  <Card title="Smart Transitions" icon="arrows-rotate">
+    Auto-completion when all aired episodes are watched
+  </Card>
+</CardGroup>
+
+## Watch States
+
+Users can assign shows to one of four tracking states:
+
+<Tabs>
+  <Tab title="Watchlist">
+    Shows saved for later. These appear in the release calendar and contribute to personalized recommendations with lower weight.
+    
+    **User Flow:**
+    - Tap the status button on a show page
+    - Select "Watchlist"
+    - Show appears in "My Watchlist" and calendar previews
+  </Tab>
+  <Tab title="Watching">
+    Currently in-progress shows. These get the highest priority in the "Up Next" rail and release calendar.
+    
+    **User Flow:**
+    - Set status to "Watching"
+    - Track episodes as you watch them
+    - "Up Next" rail shows your next unwatched episode
+  </Tab>
+  <Tab title="Completed">
+    Shows marked as finished. Status can be set manually or automatically when all aired episodes are watched.
+    
+    **Auto-completion:**
+    - System checks total aired episodes against watched count
+    - Automatically transitions from "Watching" to "Completed"
+    - Can transition back to "Watching" if new episodes air
+  </Tab>
+  <Tab title="Dropped">
+    Shows abandoned by the user. These have negative weight in recommendation algorithms.
+    
+    **Impact:**
+    - Excluded from calendar and recommendations
+    - Used as negative signal for taste matching
+  </Tab>
+</Tabs>
+
+## Episode Progress Tracking
+
+Plotlist tracks individual episodes with season and episode numbers:
+
+```typescript
+// From convex/episodeProgress.ts
+export const toggleEpisode = mutation({
+  args: {
+    showId: v.id("shows"),
+    seasonNumber: v.number(),
+    episodeNumber: v.number(),
+    episodeTitle: v.optional(v.string()),
+    createLog: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    // Check if episode is already watched
+    const existing = await ctx.db
+      .query("episodeProgress")
+      .withIndex("by_user_show_season_episode", (q) =>
+        q.eq("userId", user._id)
+         .eq("showId", args.showId)
+         .eq("seasonNumber", args.seasonNumber)
+         .eq("episodeNumber", args.episodeNumber)
+      )
+      .unique();
+
+    if (existing) {
+      // Unmark episode
+      await ctx.db.delete(existing._id);
+    } else {
+      // Mark as watched and create feed entry
+      await ctx.db.insert("episodeProgress", {
+        userId: user._id,
+        showId: args.showId,
+        seasonNumber: args.seasonNumber,
+        episodeNumber: args.episodeNumber,
+        watchedAt: now,
+      });
+    }
+  }
+});
+```
+
+### Bulk Season Tracking
+
+Users can mark entire seasons as watched:
+
+```typescript
+export const markSeasonWatched = mutation({
+  args: {
+    showId: v.id("shows"),
+    seasonNumber: v.number(),
+    episodes: v.array(v.object({
+      episodeNumber: v.number(),
+      title: v.optional(v.string()),
+    })),
+  },
+  handler: async (ctx, args) => {
+    // Filter out already-watched episodes
+    const newEpisodes = args.episodes.filter(
+      (ep) => !watchedSet.has(ep.episodeNumber)
+    );
+
+    // Bulk insert progress records
+    for (const ep of newEpisodes) {
+      await ctx.db.insert("episodeProgress", {
+        userId: user._id,
+        showId: args.showId,
+        seasonNumber: args.seasonNumber,
+        episodeNumber: ep.episodeNumber,
+        watchedAt: now,
+      });
+    }
+  }
+});
+```
+
+## Watch Logs & Activity Feed
+
+When users track episodes, watch logs are automatically created and distributed to followers' feeds:
+
+```typescript
+// Create watch log
+const logId = await ctx.db.insert("watchLogs", {
+  userId: user._id,
+  showId: args.showId,
+  watchedAt: now,
+  seasonNumber: args.seasonNumber,
+  episodeNumber: args.episodeNumber,
+  episodeTitle: args.episodeTitle,
+});
+
+// Distribute to followers' feeds
+const followers = await ctx.db
+  .query("follows")
+  .withIndex("by_followee_createdAt", (q) => q.eq("followeeId", user._id))
+  .collect();
+
+const feedOwners = [user._id, ...followerIds];
+await Promise.all(
+  feedOwners.map((ownerId) =>
+    ctx.db.insert("feedItems", {
+      ownerId,
+      actorId: user._id,
+      type: "log",
+      targetId: logId,
+      showId: args.showId,
+      timestamp: now,
+    })
+  )
+);
+```
+
+<Note>
+Watch logs are created by default when toggling episodes. Pass `createLog: false` to suppress feed entries.
+</Note>
+
+## Up Next Rail
+
+The "Up Next" feature calculates the next unwatched episode for shows in progress:
+
+<Steps>
+  <Step title="Load watching/completed shows">
+    Query all shows marked as "watching" or "completed" by the user
+  </Step>
+  <Step title="Fetch episode progress">
+    Load all watched episodes for each show
+  </Step>
+  <Step title="Determine next episode">
+    - Find the last watched season/episode
+    - Check TMDB cache for available episodes
+    - Calculate next unwatched episode
+    - Flag upcoming episodes that haven't aired yet
+  </Step>
+  <Step title="Sort by recency">
+    Order by last watched timestamp or state update time
+  </Step>
+</Steps>
+
+```typescript
+// From convex/episodeProgress.ts
+export const getUpNext = query({
+  handler: async (ctx) => {
+    const watchingStates = await ctx.db
+      .query("watchStates")
+      .withIndex("by_user_updatedAt", (q) => q.eq("userId", user._id))
+      .collect();
+
+    const candidateStates = watchingStates.filter(
+      (s) => s.status === "watching" || s.status === "completed"
+    );
+
+    // For each show, calculate next episode
+    const results = await Promise.all(
+      candidateStates.map(async (state) => {
+        const episodes = await ctx.db
+          .query("episodeProgress")
+          .withIndex("by_user_show", (q) =>
+            q.eq("userId", user._id).eq("showId", state.showId)
+          )
+          .collect();
+
+        // Find last watched episode
+        let lastSeason = 0;
+        let lastEpisode = 0;
+        for (const ep of episodes) {
+          if (ep.seasonNumber > lastSeason ||
+             (ep.seasonNumber === lastSeason && ep.episodeNumber > lastEpisode)) {
+            lastSeason = ep.seasonNumber;
+            lastEpisode = ep.episodeNumber;
+          }
+        }
+
+        // Calculate next unwatched
+        // ... (checks season cache for available episodes)
+      })
+    );
+
+    return results.sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
+  }
+});
+```
+
+## Auto-Completion Logic
+
+Plotlist automatically transitions shows to "completed" when all aired episodes are watched:
+
+```typescript
+async function syncCompletedStatusForShow(
+  ctx: MutationCtx,
+  user: User,
+  showId: Id<"shows">,
+  watchedCount: number,
+  now: number
+) {
+  // Load TMDB cache for episode counts
+  const detailsCache = await ctx.db
+    .query("tmdbDetailsCache")
+    .withIndex("by_external", (q) =>
+      q.eq("externalSource", show.externalSource)
+       .eq("externalId", show.externalId)
+    )
+    .unique();
+
+  // Count available episodes across all seasons
+  let availableEpisodes = 0;
+  const seasons = detailsCache?.payload?.seasons ?? [];
+  
+  for (const season of seasons) {
+    const seasonCache = await ctx.db.query("tmdbDetailsCache")
+      .withIndex("by_external", (q) =>
+        q.eq("externalSource", "tmdb-season")
+         .eq("externalId", `${show.externalId}:season:${seasonNumber}`)
+      )
+      .unique();
+    
+    const airedEpisodes = seasonCache.payload.episodes.filter(
+      (ep) => isAiredOnOrBefore(ep.airDate, now)
+    );
+    availableEpisodes += airedEpisodes.length;
+  }
+
+  // Transition to completed if all available episodes watched
+  if (watchedCount >= availableEpisodes && existingState.status !== "completed") {
+    await transitionWatchState(ctx, user, showId, "completed", now);
+  }
+
+  // Transition back to watching if new episodes aired
+  if (existingState.status === "completed" && watchedCount < availableEpisodes) {
+    await transitionWatchState(ctx, user, showId, "watching", now);
+  }
+}
+```
+
+<Warning>
+Auto-completion only works for shows with cached TMDB episode data. Shows without cached seasons remain in their current state.
+</Warning>
+
+## Status Counts
+
+User profiles maintain real-time counts for each status:
+
+```typescript
+// From convex/watchStates.ts
+export const setStatus = mutation({
+  handler: async (ctx, args) => {
+    if (existing.status !== args.status) {
+      // Update denormalized counts on user record
+      const fromKey = `counts${existing.status[0].toUpperCase()}${existing.status.slice(1)}`;
+      const toKey = `counts${args.status[0].toUpperCase()}${args.status.slice(1)}`;
+      
+      await ctx.db.patch(user._id, {
+        [fromKey]: Math.max(0, (user[fromKey] ?? 0) - 1),
+        [toKey]: (user[toKey] ?? 0) + 1,
+      });
+    }
+
+    await ctx.db.patch(existing._id, {
+      status: args.status,
+      updatedAt: now,
+    });
+
+    // Clear taste cache when watch state changes
+    await ctx.scheduler.runAfter(0, internal.embeddings.clearUserTasteArtifacts, {
+      userId: user._id,
+    });
+  }
+});
+```
+
+## UI Components
+
+Key screens and components for tracking:
+
+<CardGroup cols={2}>
+  <Card title="StatusSelector" icon="circle-check">
+    `/app/show/[id].tsx` - Dropdown to set watchlist/watching/completed/dropped
+  </Card>
+  <Card title="EpisodeGuide" icon="list">
+    `/components/EpisodeGuide.tsx` - Season/episode list with checkboxes for progress
+  </Card>
+  <Card title="UpNextRail" icon="forward">
+    `/components/UpNextRail.tsx` - Horizontal carousel of next episodes
+  </Card>
+  <Card title="Watchlist Screen" icon="bookmark">
+    `/app/me/watchlist.tsx` - Full list of watchlisted shows
+  </Card>
+</CardGroup>
+
+## Backend Schema
+
+```typescript
+// watchStates table
+{
+  userId: Id<"users">,
+  showId: Id<"shows">,
+  status: "watchlist" | "watching" | "completed" | "dropped",
+  updatedAt: number,
+}
+
+// episodeProgress table
+{
+  userId: Id<"users">,
+  showId: Id<"shows">,
+  seasonNumber: number,
+  episodeNumber: number,
+  watchedAt: number,
+}
+
+// watchLogs table
+{
+  userId: Id<"users">,
+  showId: Id<"shows">,
+  watchedAt: number,
+  seasonNumber?: number,
+  episodeNumber?: number,
+  episodeTitle?: string,
+  note?: string,
+}
+```
+
+<Info>
+Changing a show's status triggers a background job to clear the user's taste profile cache, ensuring recommendations reflect the latest preferences.
+</Info>

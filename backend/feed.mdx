@@ -1,0 +1,338 @@
+---
+title: "Activity Feed"
+description: "Generate personalized activity feeds with reviews and watch logs from followed users"
+---
+
+## Overview
+
+The activity feed provides users with a personalized timeline of content from people they follow. Feed items are pre-computed and stored for fast retrieval.
+
+## Data Model
+
+Feed items are stored in the `feedItems` table:
+
+```typescript
+feedItems: {
+  ownerId: Id<"users">,        // User who sees this in their feed
+  actorId: Id<"users">,        // User who performed the action
+  type: "review" | "log",      // Type of activity
+  targetId: string,            // ID of the review or log
+  showId: Id<"shows">,         // Show being reviewed/logged
+  timestamp: number,           // Time of the activity
+  createdAt: number            // When feed item was created
+}
+```
+
+**Indexes:**
+- `by_owner_timestamp`: Efficiently paginate a user's feed
+- `by_target`: Find all feed items for a specific review/log (for deletion)
+
+## Feed Generation
+
+Feed items are automatically created when users perform certain actions.
+
+### Show Review Feed Items
+
+When a user creates a **show-level review** (not episode ratings):
+
+```typescript
+// In convex/reviews.ts create function
+const followers = await ctx.db
+  .query("follows")
+  .withIndex("by_followee_createdAt", (q) => q.eq("followeeId", user._id))
+  .collect();
+
+const followerIds = followers.slice(0, 500).map((f) => f.followerId);
+const feedOwners = [user._id, ...followerIds];
+
+await Promise.all(
+  feedOwners.map((ownerId) =>
+    ctx.db.insert("feedItems", {
+      ownerId,
+      actorId: user._id,
+      type: "review",
+      targetId: reviewId,
+      showId: args.showId,
+      timestamp: now,
+      createdAt: now,
+    }),
+  ),
+);
+```
+
+**Key Points:**
+- Feed items created for the author AND their followers
+- Limited to first 500 followers (sorted by follow creation)
+- Episode ratings do NOT generate feed items
+- Only show-level reviews appear in feeds
+
+<Warning>
+  Feed items are only created for show-level reviews. Episode ratings are tracked separately and do not appear in activity feeds.
+</Warning>
+
+### Feed Item Cleanup
+
+When a review is deleted, all associated feed items are removed:
+
+```typescript
+const feedItems = await ctx.db
+  .query("feedItems")
+  .withIndex("by_target", (q) =>
+    q.eq("type", "review").eq("targetId", reviewId),
+  )
+  .collect();
+
+await Promise.all(feedItems.map((item) => ctx.db.delete(item._id)));
+```
+
+## Querying Feeds
+
+### Get User's Feed (Paginated)
+
+Retrieve a user's activity feed with full hydration.
+
+```typescript
+import { usePaginatedQuery } from "convex/react";
+import { api } from "@/convex/_generated/api";
+
+const { results, status, loadMore } = usePaginatedQuery(
+  api.feed.listForUser,
+  {},
+  { initialNumItems: 20 }
+);
+
+// Each result:
+// {
+//   type: "review",
+//   timestamp: number,
+//   review: Review,
+//   user: PublicUser,
+//   avatarUrl: string | null,
+//   show: Show | null
+// }
+```
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Convex pagination options
+</ParamField>
+
+**Returns:**
+- Hydrated feed items with full review, user, and show data
+- Sorted by timestamp (newest first)
+- Automatically filters out deleted reviews/shows
+
+### Get Feed (Non-Paginated)
+
+Get a fixed number of recent feed items.
+
+```typescript
+const feedItems = useQuery(api.feed.forUser, { limit: 40 });
+```
+
+<ParamField path="limit" type="number">
+  Maximum number of items (default: 40, max: 80)
+</ParamField>
+
+<ResponseField name="feedItems" type="HydratedFeedItem[]">
+  Array of fully hydrated feed items
+</ResponseField>
+
+## Feed Hydration
+
+The feed hydration process efficiently fetches related data:
+
+```typescript
+async function hydrateFeed(ctx: any, items: any[]) {
+  // 1. Collect unique IDs
+  const actorIds = new Set<Id<"users">>();
+  const showIds = new Set<Id<"shows">>();
+  
+  for (const item of items) {
+    actorIds.add(item.actorId);
+    showIds.add(item.showId);
+  }
+  
+  // 2. Batch fetch all users and shows
+  const [actors, shows] = await Promise.all([
+    Promise.all(Array.from(actorIds).map((id) => ctx.db.get(id))),
+    Promise.all(Array.from(showIds).map((id) => ctx.db.get(id))),
+  ]);
+  
+  // 3. Fetch avatar URLs
+  const avatarMap = new Map<Id<"users">, string | null>();
+  await Promise.all(
+    actors.filter(Boolean).map(async (user) => {
+      const url = user?.avatarStorageId
+        ? await ctx.storage.getUrl(user.avatarStorageId)
+        : user?.image ?? null;
+      if (user) {
+        avatarMap.set(user._id, url ?? null);
+      }
+    }),
+  );
+  
+  // 4. Fetch target reviews and combine
+  const hydrated = await Promise.all(
+    items
+      .filter((item) => item.type === "review")
+      .map(async (item) => {
+        const review = await ctx.db.get(item.targetId);
+        if (!review) return null;
+        
+        return {
+          type: "review" as const,
+          timestamp: item.timestamp,
+          review,
+          user: toPublicUser(actorMap.get(item.actorId)),
+          avatarUrl: avatarMap.get(item.actorId) ?? null,
+          show: showMap.get(item.showId) ?? null,
+        };
+      })
+  );
+  
+  return hydrated.filter(Boolean);
+}
+```
+
+**Optimization Strategy:**
+1. Deduplicate IDs to minimize database queries
+2. Batch fetch all related entities in parallel
+3. Handle avatar URLs from storage or external URLs
+4. Filter out deleted entities (returns null)
+5. Convert users to public format (strips sensitive data)
+
+## Feed Item Types
+
+Currently, only review feed items are implemented:
+
+### Review Feed Items
+
+```typescript
+{
+  type: "review",
+  timestamp: number,           // When the review was created
+  review: {
+    _id: Id<"reviews">,
+    authorId: Id<"users">,
+    showId: Id<"shows">,
+    rating: number,
+    reviewText?: string,
+    spoiler: boolean,
+    createdAt: number,
+    updatedAt?: number
+  },
+  user: PublicUser,             // Review author
+  avatarUrl: string | null,     // Author's avatar
+  show: Show | null             // Show details
+}
+```
+
+<Note>
+  The schema supports `"log"` type feed items for watch logs, but this is not yet implemented in the hydration logic.
+</Note>
+
+## Feed Performance
+
+### Write Amplification
+
+When a review is created:
+- 1 review document is written
+- 1 + N feed items are created (where N = number of followers, max 500)
+
+**Example:** User with 100 followers creates a review:
+- 1 review write
+- 101 feed item writes (author + 100 followers)
+
+This write amplification trades write cost for read performance.
+
+### Read Performance
+
+Reading feeds is extremely fast:
+- Single index scan on `by_owner_timestamp`
+- Batch hydration minimizes database round trips
+- Pagination prevents over-fetching
+
+### Storage Considerations
+
+With 500 followers max per feed item:
+- Average user review generates ~50-100 feed items
+- Feed items are small (~200 bytes each)
+- Old feed items can be pruned (not currently implemented)
+
+## Real-time Updates
+
+Use Convex's reactive queries for real-time feed updates:
+
+```typescript
+function ActivityFeed() {
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.feed.listForUser,
+    {},
+    { initialNumItems: 20 }
+  );
+  
+  // Automatically updates when:
+  // - Followed users create reviews
+  // - Feed items are deleted
+  // - Reviews are updated
+  
+  return (
+    <div>
+      {results?.map((item) => (
+        <FeedItem key={item.review._id} {...item} />
+      ))}
+      {status === "CanLoadMore" && (
+        <button onClick={() => loadMore(10)}>Load More</button>
+      )}
+    </div>
+  );
+}
+```
+
+## Feed Privacy
+
+Feed items respect privacy settings:
+
+- Only created for users who follow the actor
+- Deleted when source content is deleted
+- No feed items for private reviews (if implemented)
+
+## Future Enhancements
+
+Potential feed improvements:
+
+1. **Watch Log Feed Items**: Add feed items for watch logs
+2. **Feed Ranking**: Sort by relevance instead of pure chronological
+3. **Feed Pruning**: Delete old feed items to reduce storage
+4. **Aggregation**: Combine multiple reviews from same user
+5. **Filter Options**: Filter by content type or show
+6. **Mute/Block**: Hide feed items from specific users
+
+## Example: Feed Item Component
+
+```typescript
+function ReviewFeedItem({ item }: { item: HydratedFeedItem }) {
+  return (
+    <div className="feed-item">
+      <img src={item.avatarUrl || '/default-avatar.png'} />
+      <div>
+        <strong>{item.user.displayName}</strong> reviewed{' '}
+        <strong>{item.show?.title}</strong>
+        <div className="rating">
+          {renderStars(item.review.rating)}
+        </div>
+        {!item.review.spoiler && item.review.reviewText && (
+          <p>{item.review.reviewText}</p>
+        )}
+        {item.review.spoiler && (
+          <details>
+            <summary>Show review (contains spoilers)</summary>
+            <p>{item.review.reviewText}</p>
+          </details>
+        )}
+        <time>{formatTimestamp(item.timestamp)}</time>
+      </div>
+    </div>
+  );
+}
+```

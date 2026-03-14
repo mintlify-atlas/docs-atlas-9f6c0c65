@@ -1,0 +1,447 @@
+---
+title: "Embeddings"
+description: "AI-powered show embeddings using Google Gemini for semantic search and recommendations"
+---
+
+## Overview
+
+The embeddings system powers Plotlist's semantic search, personalized recommendations, and taste-matching features. It uses Google's Gemini API to generate high-dimensional vector embeddings for TV shows and user taste profiles, enabling AI-driven content discovery.
+
+## Architecture
+
+The system maintains two types of embeddings:
+
+1. **Show embeddings** - Vector representations of TV show metadata
+2. **User taste profile embeddings** - Aggregated vectors representing user preferences
+
+### Embedding Configuration
+
+```typescript
+const EMBEDDING_MODEL = "gemini-embedding-2-preview";
+const EMBEDDING_VERSION = "shows-v1";
+const EMBEDDING_DIMENSIONS = 1536;
+const EMBEDDING_BATCH_SIZE = 20;
+```
+
+From `convex/embeddings.ts:17-20`
+
+<Info>
+The embedding version string is used to track compatibility. When the model or input format changes, incrementing the version triggers re-generation of all embeddings.
+</Info>
+
+## Show Embeddings
+
+Each show gets two embeddings optimized for different use cases:
+
+- **Similarity embedding** - For finding similar shows and computing taste matches
+- **Retrieval embedding** - For semantic search queries
+
+### Data Model
+
+The `showEmbeddings` table stores:
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  Reference to the show
+</ParamField>
+
+<ParamField path="externalSource" type="string" required>
+  Source system (e.g., "tmdb")
+</ParamField>
+
+<ParamField path="externalId" type="string" required>
+  External identifier
+</ParamField>
+
+<ParamField path="embeddingVersion" type="string" required>
+  Version string for compatibility tracking
+</ParamField>
+
+<ParamField path="model" type="string" required>
+  Gemini model identifier
+</ParamField>
+
+<ParamField path="dimensions" type="number" required>
+  Vector dimensionality (1536)
+</ParamField>
+
+<ParamField path="inputText" type="string" required>
+  Full text used to generate the embedding
+</ParamField>
+
+<ParamField path="inputHash" type="string" required>
+  FNV-1a hash of input text for change detection
+</ParamField>
+
+<ParamField path="similarityEmbedding" type="number[]" required>
+  1536-dimensional vector for similarity search
+</ParamField>
+
+<ParamField path="retrievalEmbedding" type="number[]" required>
+  1536-dimensional vector for semantic retrieval
+</ParamField>
+
+From `convex/schema.ts:350-375`
+
+### Embedding Input Text
+
+Show embeddings are generated from structured metadata:
+
+```typescript
+export function buildShowEmbeddingText(show: ShowDoc) {
+  const lines = [
+    `Title: ${show.title}`,
+    show.originalTitle ? `Original title: ${show.originalTitle}` : null,
+    show.year ? `First aired: ${show.year}` : null,
+    mapGenreIdsToNames(show.genreIds).length > 0
+      ? `Genres: ${mapGenreIdsToNames(show.genreIds).join(", ")}`
+      : null,
+    show.originalLanguage ? `Original language: ${show.originalLanguage}` : null,
+    show.originCountries?.length
+      ? `Origin countries: ${show.originCountries.join(", ")}`
+      : null,
+    show.overview ? `Overview: ${show.overview}` : null,
+  ];
+
+  return lines.filter(Boolean).join("\n");
+}
+```
+
+From `convex/embeddingUtils.ts:74-90`
+
+<Tip>
+The structured format helps the model understand the semantics of each field. This produces better embeddings than concatenating raw text.
+</Tip>
+
+## Gemini API Integration
+
+Embeddings are generated via the Gemini batch embedding endpoint:
+
+```typescript
+async function batchEmbedTexts(args: {
+  taskType: "SEMANTIC_SIMILARITY" | "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY";
+  texts: Array<{ text: string; title?: string }>;
+}) {
+  const apiKey = getGeminiApiKey();
+  const response = await fetch(
+    `${GEMINI_API_BASE}/models/${getModelActionPath()}:batchEmbedContents?key=${apiKey}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requests: args.texts.map((item) => ({
+          model: getModelResourceName(),
+          content: {
+            parts: [{ text: item.text }],
+          },
+          taskType: args.taskType,
+          outputDimensionality: EMBEDDING_DIMENSIONS,
+          ...(args.taskType === "RETRIEVAL_DOCUMENT" && item.title
+            ? { title: item.title }
+            : {}),
+        })),
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`Gemini embedding request failed: ${response.status}`);
+  }
+
+  const data = await response.json();
+  const embeddings = (data.embeddings ?? []).map((item: any) => item.values as number[]);
+  return embeddings;
+}
+```
+
+From `convex/embeddings.ts:262-299`
+
+### Task Types
+
+- **SEMANTIC_SIMILARITY** - For comparing shows and building taste profiles
+- **RETRIEVAL_DOCUMENT** - For indexing shows for search
+- **RETRIEVAL_QUERY** - For user search queries
+
+<Info>
+Using the correct task type ensures the model generates embeddings optimized for the intended use case.
+</Info>
+
+## Vector Search with Convex
+
+Convex provides native vector search on embedding fields:
+
+```typescript
+const results = await ctx.vectorSearch("showEmbeddings", "by_similarity_embedding", {
+  vector: seedEmbedding.similarityEmbedding,
+  limit: 48,
+  filter: (q) => q.eq("embeddingVersion", EMBEDDING_VERSION),
+});
+```
+
+From `convex/embeddings.ts:1290-1294`
+
+The schema defines two vector indexes:
+
+```typescript
+.vectorIndex("by_similarity_embedding", {
+  vectorField: "similarityEmbedding",
+  dimensions: 1536,
+  filterFields: ["embeddingVersion"],
+})
+.vectorIndex("by_retrieval_embedding", {
+  vectorField: "retrievalEmbedding",
+  dimensions: 1536,
+  filterFields: ["embeddingVersion"],
+})
+```
+
+From `convex/schema.ts:366-375`
+
+## Background Jobs
+
+Show embeddings are generated via background jobs that process the catalog in batches.
+
+### Starting a Backfill
+
+```typescript
+export const startEmbeddingBackfill = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    getGeminiApiKey();
+    const totalCount = await ctx.runQuery(internal.embeddings.countTmdbShows, {});
+    const jobId = await ctx.runMutation(internal.embeddings.createEmbeddingJob, {
+      totalCount,
+    });
+
+    await ctx.scheduler.runAfter(0, internal.embeddings.runEmbeddingBackfillBatch, {
+      jobId,
+    });
+
+    return { jobId, status: "queued" as const };
+  },
+});
+```
+
+From `convex/embeddings.ts:1009-1024`
+
+### Batch Processing
+
+The job processes shows in configurable batches:
+
+```typescript
+export const runEmbeddingBackfillBatch = internalAction({
+  args: {
+    jobId: v.id("showEmbeddingJobs"),
+  },
+  handler: async (ctx, args) => {
+    const job = await ctx.runQuery(internal.embeddings.getEmbeddingJob, { jobId: args.jobId });
+    if (!job || job.status === "completed" || job.status === "failed") {
+      return job;
+    }
+
+    const page = await ctx.runQuery(internal.embeddings.listTmdbShowsForEmbedding, {
+      cursor: job.nextCursor,
+      batchSize: job.batchSize,
+    });
+
+    // ... generate embeddings for batch
+
+    if (page.isDone) {
+      return await ctx.runMutation(internal.embeddings.completeEmbeddingJob, {
+        jobId: args.jobId,
+        processedCount,
+        embeddedCount: job.embeddedCount + embeddedCount,
+        skippedCount,
+      });
+    }
+
+    // Schedule next batch
+    await ctx.scheduler.runAfter(0, internal.embeddings.runEmbeddingBackfillBatch, {
+      jobId: args.jobId,
+    });
+
+    return updatedJob;
+  },
+});
+```
+
+From `convex/embeddings.ts:905-1007`
+
+<Tip>
+The job skips shows that already have up-to-date embeddings by comparing the input hash. This makes re-runs efficient.
+</Tip>
+
+## Incremental Updates
+
+New shows get embeddings on-demand:
+
+```typescript
+export const ensureShowEmbedding = internalAction({
+  args: {
+    showId: v.id("shows"),
+  },
+  handler: async (ctx, args) => {
+    const show = await ctx.runQuery(api.shows.get, { showId: args.showId });
+    if (!show) {
+      throw new Error("Show not found");
+    }
+
+    const existing = await ctx.runQuery(internal.embeddings.getEmbeddingByShowId, {
+      showId: args.showId,
+    });
+    const inputText = buildShowEmbeddingText(show);
+    const inputHash = fnv1aHash(inputText);
+
+    // Skip if embedding is up-to-date
+    if (
+      existing &&
+      existing.embeddingVersion === EMBEDDING_VERSION &&
+      existing.inputHash === inputHash &&
+      existing.dimensions === EMBEDDING_DIMENSIONS
+    ) {
+      return existing;
+    }
+
+    // Generate new embeddings
+    const [similarityEmbedding, retrievalEmbedding] = await Promise.all([
+      batchEmbedTexts({
+        taskType: "SEMANTIC_SIMILARITY",
+        texts: [{ text: inputText }],
+      }).then((embeddings) => embeddings[0]),
+      batchEmbedTexts({
+        taskType: "RETRIEVAL_DOCUMENT",
+        texts: [{ text: inputText, title: show.title }],
+      }).then((embeddings) => embeddings[0]),
+    ]);
+
+    await ctx.runMutation(internal.embeddings.upsertShowEmbeddingsBatch, {
+      rows: [
+        {
+          showId: show._id,
+          externalSource: show.externalSource,
+          externalId: show.externalId,
+          inputText,
+          inputHash,
+          similarityEmbedding,
+          retrievalEmbedding,
+        },
+      ],
+    });
+
+    return await ctx.runQuery(internal.embeddings.getEmbeddingByShowId, {
+      showId: args.showId,
+    });
+  },
+});
+```
+
+From `convex/embeddings.ts:849-903`
+
+## Semantic Search
+
+The search flow combines lexical and semantic approaches:
+
+```typescript
+export const searchShows = action({
+  args: {
+    text: v.string(),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const query = args.text.trim();
+    if (!query) {
+      return [];
+    }
+
+    const limit = Math.min(args.limit ?? 12, 20);
+    
+    // Get lexical results from full-text search
+    const lexicalResults = await ctx.runQuery(internal.embeddings.getLexicalSearchResults, {
+      text: query,
+      limit: Math.max(limit, 10),
+    });
+
+    // Generate query embedding and search
+    const [queryEmbedding] = await batchEmbedTexts({
+      taskType: "RETRIEVAL_QUERY",
+      texts: [{ text: query }],
+    });
+    
+    const semanticResults = await ctx.vectorSearch("showEmbeddings", "by_retrieval_embedding", {
+      vector: queryEmbedding,
+      limit: Math.min(limit * 3, 40),
+      filter: (q) => q.eq("embeddingVersion", EMBEDDING_VERSION),
+    });
+
+    // Merge results with hybrid ranking
+    const hybridResults = mergeHybridCandidates(
+      Array.from(scored.values()),
+      limit,
+    );
+
+    return hybridResults;
+  },
+});
+```
+
+From `convex/embeddings.ts:1039-1264`
+
+### Hybrid Ranking
+
+Results combine multiple signals:
+
+```typescript
+export function mergeHybridCandidates(
+  candidates: RankedCandidate[],
+  limit: number,
+) {
+  return candidates
+    .map((candidate) => {
+      const lexicalScore = candidate.lexicalScore ?? 0;
+      const semanticScore = candidate.semanticScore ?? 0;
+      const coverageScore = candidate.coverageScore ?? 0;
+      const popularityBoost = Math.min((candidate.popularity ?? 0) / 250, 0.08);
+      const exactBoost = candidate.exactTitleMatch ? 1.25 : 0;
+      const prefixBoost = !candidate.exactTitleMatch && candidate.prefixTitleMatch ? 0.35 : 0;
+
+      return {
+        ...candidate,
+        finalScore:
+          lexicalScore * 0.75 +
+          semanticScore * 0.55 +
+          coverageScore * 0.35 +
+          (candidate.intentScore ?? 0) * 0.45 +
+          popularityBoost +
+          exactBoost +
+          prefixBoost,
+      };
+    })
+    .sort((left, right) => right.finalScore - left.finalScore)
+    .slice(0, limit);
+}
+```
+
+From `convex/embeddingUtils.ts:147-174`
+
+## Environment Variables
+
+<ParamField path="GEMINI_API_KEY" type="string" required>
+  Google Gemini API key for embedding generation
+</ParamField>
+
+<ParamField path="GEMINI_EMBEDDING_MODEL" type="string" default="gemini-embedding-2-preview">
+  Model identifier for embeddings
+</ParamField>
+
+<ParamField path="GEMINI_EMBEDDING_VERSION" type="string" default="shows-v1">
+  Version string for tracking compatibility
+</ParamField>
+
+<ParamField path="GEMINI_API_BASE" type="string" default="https://generativelanguage.googleapis.com/v1beta">
+  Base URL for Gemini API
+</ParamField>
+
+## Related Features
+
+- [Taste Profiles](/backend/taste-profiles) - User preference embeddings
+- [Similar Shows](/backend/similar-shows) - Finding related content
+- [Discovery Features](/features/discovery) - Search and recommendation features

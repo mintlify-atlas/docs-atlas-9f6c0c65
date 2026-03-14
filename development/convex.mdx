@@ -1,0 +1,616 @@
+---
+title: Working with Convex
+description: Develop with Convex backend functions, schema, and real-time queries
+---
+
+## Overview
+
+Convex is Plotlist's backend platform, providing:
+
+- **Real-time database** with reactive queries
+- **Type-safe functions** (queries, mutations, actions)
+- **Automatic code generation** for TypeScript types
+- **Built-in auth** via Convex Auth
+- **Cron jobs** for scheduled tasks
+- **HTTP endpoints** for webhooks
+
+All backend code lives in the `convex/` directory.
+
+## Running Convex in Development
+
+### Start the Development Server
+
+Always run Convex in development mode while working:
+
+```bash
+npx convex dev
+```
+
+This command:
+- Watches your `convex/` directory for changes
+- Automatically deploys functions on save
+- Regenerates TypeScript types in `convex/_generated/`
+- Keeps your local environment synced with Convex backend
+
+<Note>
+  Keep `npx convex dev` running in a dedicated terminal throughout your development session.
+</Note>
+
+### Manual Code Generation
+
+To regenerate types without running the dev server:
+
+```bash
+npm run convex:codegen
+```
+
+Useful after:
+- Pulling schema changes from git
+- Switching branches
+- Resolving type conflicts
+
+## Project Configuration
+
+Convex is configured in `convex.json`:
+
+```json
+{
+  "functions": "convex/",
+  "node": {
+    "externalPackages": []
+  },
+  "generateCommonJSApi": false,
+  "codegen": {
+    "staticApi": true,
+    "staticDataModel": true
+  }
+}
+```
+
+**Key settings**:
+- `functions`: Directory containing Convex functions
+- `staticApi`: Generates fully typed API at `convex/_generated/api`
+- `staticDataModel`: Generates typed data model from schema
+
+<Warning>
+  Never manually edit files in `convex/_generated/`. They're auto-generated and will be overwritten.
+</Warning>
+
+## Database Schema
+
+The schema is defined in `convex/schema.ts` and uses Convex's schema builder.
+
+### Main Tables
+
+Plotlist's core tables:
+
+```typescript
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+
+export default defineSchema({
+  users: defineTable({
+    username: v.optional(v.string()),
+    displayName: v.optional(v.string()),
+    bio: v.optional(v.string()),
+    avatarStorageId: v.optional(v.id("_storage")),
+    // ... more fields
+  })
+    .index("by_username", ["username"])
+    .searchIndex("search_users", {
+      searchField: "searchText",
+      filterFields: [],
+    }),
+
+  shows: defineTable({
+    externalSource: v.string(),
+    externalId: v.string(),
+    title: v.string(),
+    year: v.optional(v.number()),
+    // ... more fields
+  })
+    .index("by_external", ["externalSource", "externalId"])
+    .searchIndex("search_shows", {
+      searchField: "searchText",
+      filterFields: ["externalSource"],
+    }),
+
+  watchStates: defineTable({
+    userId: v.id("users"),
+    showId: v.id("shows"),
+    status: v.union(
+      v.literal("watchlist"),
+      v.literal("watching"),
+      v.literal("completed"),
+      v.literal("dropped")
+    ),
+    updatedAt: v.number(),
+  })
+    .index("by_user_updatedAt", ["userId", "updatedAt"])
+    .index("by_user_show", ["userId", "showId"]),
+
+  // ... many more tables
+});
+```
+
+**Table categories**:
+- **Users**: `users`, `follows`, `contactSyncEntries`
+- **Shows**: `shows`, `watchStates`, `watchLogs`, `episodeProgress`
+- **Social**: `reviews`, `likes`, `comments`, `lists`, `listItems`, `feedItems`
+- **Calendar**: `releaseEvents`, `showReleaseSyncState`
+- **Cache**: `tmdbDetailsCache`, `tmdbSearchCache`, `tmdbListCache`
+- **Recommendations**: `showEmbeddings`, `userTasteProfiles`, `userTasteCaches`
+- **Moderation**: `reports`
+- **Jobs**: `tmdbImportJobs`, `tmdbEpisodeCacheJobs`, `showEmbeddingJobs`
+
+### Schema Changes
+
+<Steps>
+  <Step title="Edit the schema">
+    Modify `convex/schema.ts`:
+    
+    ```typescript
+    shows: defineTable({
+      // Add a new field
+      status: v.optional(v.string()),
+      // existing fields...
+    })
+    ```
+  </Step>
+
+  <Step title="Save the file">
+    Convex dev server automatically detects the change and updates the deployment.
+  </Step>
+
+  <Step title="Types regenerate">
+    TypeScript types in `convex/_generated/dataModel.d.ts` update automatically.
+  </Step>
+
+  <Step title="Update queries/mutations">
+    Use the new field in your functions:
+    
+    ```typescript
+    export const updateShowStatus = mutation({
+      args: { showId: v.id("shows"), status: v.string() },
+      handler: async (ctx, args) => {
+        await ctx.db.patch(args.showId, { status: args.status });
+      },
+    });
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Add indexes for fields you'll frequently query. Without indexes, queries can be slow or fail on large tables.
+</Tip>
+
+## Writing Convex Functions
+
+Convex has four function types: **queries**, **mutations**, **actions**, and **HTTP routes**.
+
+### Queries (Read Data)
+
+Queries are reactive and read-only:
+
+```typescript
+// convex/shows.ts
+import { query } from "./_generated/server";
+import { v } from "convex/values";
+
+export const getShowById = query({
+  args: { showId: v.id("shows") },
+  handler: async (ctx, args) => {
+    const show = await ctx.db.get(args.showId);
+    return show;
+  },
+});
+
+export const listUserShows = query({
+  args: { userId: v.id("users"), status: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("watchStates")
+      .withIndex("by_user_updatedAt", (q) => 
+        q.eq("userId", args.userId)
+      )
+      .filter((q) => q.eq(q.field("status"), args.status))
+      .collect();
+  },
+});
+```
+
+**Query characteristics**:
+- Automatically reactive (UI updates when data changes)
+- Cannot modify the database
+- Cannot call external APIs
+- Fast and cached
+
+### Mutations (Write Data)
+
+Mutations modify the database:
+
+```typescript
+import { mutation } from "./_generated/server";
+import { v } from "convex/values";
+
+export const addShowToWatchlist = mutation({
+  args: { 
+    userId: v.id("users"),
+    showId: v.id("shows"),
+  },
+  handler: async (ctx, args) => {
+    // Check if already exists
+    const existing = await ctx.db
+      .query("watchStates")
+      .withIndex("by_user_show", (q) => 
+        q.eq("userId", args.userId).eq("showId", args.showId)
+      )
+      .unique();
+
+    if (existing) {
+      // Update existing
+      await ctx.db.patch(existing._id, {
+        status: "watchlist",
+        updatedAt: Date.now(),
+      });
+    } else {
+      // Insert new
+      await ctx.db.insert("watchStates", {
+        userId: args.userId,
+        showId: args.showId,
+        status: "watchlist",
+        updatedAt: Date.now(),
+      });
+    }
+  },
+});
+```
+
+**Mutation characteristics**:
+- Can insert, update, delete records
+- Automatically transactional (all-or-nothing)
+- Cannot call external APIs
+- Trigger reactive query updates
+
+### Actions (External APIs)
+
+Actions can call external APIs but can't directly modify the database:
+
+```typescript
+import { action } from "./_generated/server";
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+
+export const searchTMDB = action({
+  args: { query: v.string() },
+  handler: async (ctx, args) => {
+    const apiKey = process.env.TMDB_API_KEY;
+    
+    // Call external API
+    const response = await fetch(
+      `https://api.themoviedb.org/3/search/tv?query=${encodeURIComponent(args.query)}&api_key=${apiKey}`
+    );
+    
+    const data = await response.json();
+    
+    // Use internal mutation to save results
+    await ctx.runMutation(internal.shows.saveSearchResults, {
+      query: args.query,
+      results: data.results,
+    });
+    
+    return data.results;
+  },
+});
+```
+
+**Action characteristics**:
+- Can call `fetch()` for external APIs
+- Can run queries/mutations via `ctx.runQuery()` / `ctx.runMutation()`
+- Not reactive (must be called explicitly)
+- Can be long-running
+
+### Internal Functions
+
+Mark functions as `internal` to prevent client access:
+
+```typescript
+import { internalMutation } from "./_generated/server";
+
+export const saveSearchResults = internalMutation({
+  args: { query: v.string(), results: v.any() },
+  handler: async (ctx, args) => {
+    // Only callable from other Convex functions
+    await ctx.db.insert("tmdbSearchCache", {
+      query: args.query,
+      results: args.results,
+      fetchedAt: Date.now(),
+    });
+  },
+});
+```
+
+## Using Convex Functions in React
+
+### Import Generated API
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery, useMutation } from "convex/react";
+```
+
+### Queries
+
+```typescript
+function ShowList({ userId }: { userId: Id<"users"> }) {
+  const watchlist = useQuery(api.shows.listUserShows, {
+    userId,
+    status: "watchlist",
+  });
+
+  if (!watchlist) return <Text>Loading...</Text>;
+
+  return watchlist.map(show => (
+    <ShowCard key={show._id} show={show} />
+  ));
+}
+```
+
+### Mutations
+
+```typescript
+function AddToWatchlistButton({ showId }: { showId: Id<"shows"> }) {
+  const addToWatchlist = useMutation(api.shows.addShowToWatchlist);
+  const user = useQuery(api.users.getCurrentUser);
+
+  const handleAdd = async () => {
+    if (!user) return;
+    
+    await addToWatchlist({
+      userId: user._id,
+      showId,
+    });
+  };
+
+  return <Button onPress={handleAdd}>Add to Watchlist</Button>;
+}
+```
+
+### Actions
+
+```typescript
+function SearchBar() {
+  const [query, setQuery] = useState("");
+  const search = useAction(api.shows.searchTMDB);
+
+  const handleSearch = async () => {
+    const results = await search({ query });
+    console.log("Search results:", results);
+  };
+
+  return (
+    <>
+      <TextInput value={query} onChangeText={setQuery} />
+      <Button onPress={handleSearch}>Search</Button>
+    </>
+  );
+}
+```
+
+## Authentication
+
+Plotlist uses Convex Auth with custom phone verification.
+
+### Get Current User
+
+```typescript
+import { getAuthUserId } from "@convex-dev/auth/server";
+
+export const getCurrentUser = query({
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    
+    return await ctx.db.get(userId);
+  },
+});
+```
+
+### Protect Functions
+
+```typescript
+export const deleteAccount = mutation({
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    
+    // Delete user data...
+  },
+});
+```
+
+## Cron Jobs
+
+Scheduled tasks are defined in `convex/crons.ts`:
+
+```typescript
+import { cronJobs } from "convex/server";
+import { internal } from "./_generated/api";
+
+const crons = cronJobs();
+
+crons.interval(
+  "refresh release calendar",
+  { hours: 6 }, // Every 6 hours
+  internal.releaseCalendar.refreshUpcomingReleases
+);
+
+export default crons;
+```
+
+## Convex Dashboard
+
+The Convex dashboard provides:
+
+### Data Browser
+- View and edit all table data
+- Run queries directly
+- Inspect indexes and search indexes
+
+### Functions Tab
+- Test queries, mutations, actions
+- View function logs and errors
+- Monitor performance
+
+### Logs
+- Real-time function execution logs
+- Error tracking
+- Performance metrics
+
+### Settings
+- Environment variables
+- Deployment configuration
+- Team member management
+
+Access at [dashboard.convex.dev](https://dashboard.convex.dev)
+
+## Testing Convex Functions
+
+While Plotlist primarily tests React components, you can test Convex functions locally:
+
+### Manual Testing
+
+1. **Use the dashboard**: Test functions in the Functions tab
+2. **Use `npx convex run`**: Run functions from CLI
+   ```bash
+   npx convex run shows:getShowById '{"showId": "abc123"}'
+   ```
+
+### Unit Testing (Advanced)
+
+For advanced testing, you can import and test Convex functions directly:
+
+```typescript
+// Note: Requires setting up Convex test environment
+import { test, expect } from "@jest/globals";
+import { ConvexTestingHelper } from "convex-test";
+
+test("adds show to watchlist", async () => {
+  const t = new ConvexTestingHelper();
+  // Set up test data and run mutations
+  // This is an advanced pattern not currently used in Plotlist
+});
+```
+
+<Note>
+  Most Plotlist testing focuses on React components. Convex functions are tested through integration with component tests.
+</Note>
+
+## Best Practices
+
+<AccordionGroup>
+  <Accordion title="Use indexes for queries">
+    Always add indexes for fields you query frequently:
+    ```typescript
+    .index("by_userId_updatedAt", ["userId", "updatedAt"])
+    ```
+    Without indexes, queries may be slow or fail.
+  </Accordion>
+
+  <Accordion title="Validate inputs">
+    Use Convex's built-in validators:
+    ```typescript
+    args: {
+      rating: v.number(),
+      showId: v.id("shows"),
+    },
+    handler: async (ctx, args) => {
+      // Convex automatically validates args match the schema
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Use internal functions for sensitive operations">
+    Don't expose admin or sensitive operations to clients:
+    ```typescript
+    export const deleteAllData = internalMutation({ ... });
+    ```
+  </Accordion>
+
+  <Accordion title="Cache external API calls">
+    Store TMDB results in cache tables to reduce API calls:
+    ```typescript
+    // Check cache first
+    const cached = await ctx.db.query("tmdbDetailsCache")...
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.payload;
+    }
+    // Otherwise fetch and cache
+    ```
+  </Accordion>
+
+  <Accordion title="Use transactions implicitly">
+    Mutations are automatically transactional. All operations succeed or all fail:
+    ```typescript
+    // Both insert or neither
+    await ctx.db.insert("watchStates", {...});
+    await ctx.db.insert("feedItems", {...});
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Troubleshooting
+
+### Schema Validation Errors
+
+**Problem**: "Document does not match schema"
+
+**Solution**:
+- Ensure all required fields are provided
+- Check field types match schema (e.g., `v.number()` not `v.string()`)
+- Use `v.optional()` for optional fields
+
+### Type Errors in Generated Code
+
+**Problem**: TypeScript errors in `_generated` files
+
+**Solution**:
+```bash
+# Delete generated files and regenerate
+rm -rf convex/_generated
+npm run convex:codegen
+```
+
+### Query Performance Issues
+
+**Problem**: Queries timing out or slow
+
+**Solution**:
+- Add indexes for queried fields
+- Use `.filter()` sparingly (runs after index lookup)
+- Paginate large result sets
+- Check query execution plan in dashboard
+
+### Function Not Found
+
+**Problem**: "Function not found" errors in client
+
+**Solution**:
+- Ensure function is exported
+- Restart `npx convex dev`
+- Check import path uses generated API: `api.shows.getShowById`
+- Verify function is not marked `internal`
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Testing" icon="vial" href="/development/testing">
+    Write tests for your components
+  </Card>
+  <Card title="Data Model" icon="diagram-project" href="/architecture/data-model">
+    Explore the full database schema
+  </Card>
+  <Card title="Convex Docs" icon="book" href="https://docs.convex.dev">
+    Official Convex documentation
+  </Card>
+</CardGroup>

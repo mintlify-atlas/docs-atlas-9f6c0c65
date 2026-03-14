@@ -1,0 +1,201 @@
+---
+title: Introduction
+description: Learn about Plotlist, a TV-first tracking and discovery app for social television
+---
+
+# Introduction to Plotlist
+
+Plotlist is a **TV-first tracking and discovery app** built with Expo, React Native, and Convex. It is designed as a social companion for television: users can track what they are watching, log episodes, write reviews, build lists, follow friends, and get personalized recommendations based on actual taste signals.
+
+## What Plotlist Does
+
+Plotlist combines personal tracking, social discovery, and release planning for TV shows:
+
+<CardGroup cols={2}>
+  <Card title="Track & Log" icon="tv">
+    Track shows across watchlist, watching, completed, and dropped. Log watched episodes and full-show watches with optional notes.
+  </Card>
+  <Card title="Review & Rate" icon="star">
+    Rate and review shows or individual episodes. Share your thoughts with the community.
+  </Card>
+  <Card title="Social Discovery" icon="users">
+    Follow other users and browse their public profiles, lists, and reviews. Discover people you may know through privacy-preserving contact sync.
+  </Card>
+  <Card title="AI Recommendations" icon="sparkles">
+    Get AI-assisted recommendations, similar-show suggestions, and taste-match social proof powered by Gemini embeddings.
+  </Card>
+  <Card title="Release Calendar" icon="calendar">
+    Browse upcoming episodes, premieres, returns, and finales in a personalized release calendar.
+  </Card>
+  <Card title="Curate Lists" icon="list">
+    Create ranked public or private lists of shows. Like, comment on, and share user-generated content.
+  </Card>
+</CardGroup>
+
+## Key Features
+
+### Authentication & Onboarding
+- Phone-number sign-in powered by **Convex Auth** and **Twilio Verify OTP**
+- First-run onboarding flow for profile setup, account discovery, and favorite-show selection
+- Optional App Review bypass environment flags for test sign-in flows
+
+### Home & Discovery
+- Personalized home feed for reviews and watch logs from followed users
+- "Up next" rail based on episode progress
+- Release calendar preview for upcoming episodes
+- Contact match suggestions surfaced directly on the home screen
+- Discovery rails for trending shows, most-reviewed shows, and TMDB-powered catalog slices
+- Provider-specific rows for services like Netflix, Apple TV, Hulu, Disney+, Max, and Prime Video
+- Taste-based recommendation rails generated from embeddings and user preference signals
+- Similar-taste users and list recommendations derived from shared viewing patterns
+
+### Search & Catalog
+- Search for shows from the local catalog and TMDB-backed remote discovery
+- Search for people by username/display name
+- Semantic/freeform TV search prompts such as "comfort comedy" or "slow-burn sci-fi"
+- One-tap ingestion of catalog results into the local Convex dataset
+- Contact-based invite suggestions from the people search flow
+
+### Show Pages
+- Full show detail pages with poster, backdrop, metadata, cast, trailers, and overview
+- Streaming/provider links sourced from TMDB and provider URL parsing
+- Status management for watchlist / watching / completed / dropped
+- Episode guide with progressive season loading and cached season data
+- Episode-level progress tracking and rating/review support
+- Similar-show recommendations
+- Taste-social-proof UI that explains why a show may fit a user's preferences
+
+### Social Features
+- Public profiles with follower/following counts, watch stats, reviews, top-rated shows, lists, and favorites
+- Follow/unfollow with optimistic updates
+- Visibility controls for favorites, currently watching, and watchlist sections
+- Like and comment support for reviews, logs, and lists
+- Contact sync with hashed phone numbers instead of raw phone storage
+- SMS invite flow for contacts who are not already on the platform
+
+### Logging, Reviews & Lists
+- Dedicated activity log screen with filters for entries, reviews, notes, and episodes
+- Review detail screens with likes, comments, and reporting
+- Public and private lists with cover images
+- Drag-and-drop list reordering on the list detail screen
+
+### Calendar & Planning
+- Release calendar built from tracked shows
+- Views for upcoming episodes, tonight, premieres, returning seasons, and finales
+- Provider filtering for calendar results
+- Background refresh and caching for release data
+
+### Account & Moderation
+- Editable profile with avatar upload/crop, bio, and username management
+- JSON account export from settings
+- Account deletion flow
+- Contact sync reset and resync controls
+- Admin-only report queue for dismissing or deleting reported content
+
+## Technology Stack
+
+### Client
+
+<CardGroup cols={2}>
+  <Card title="Expo + React Native" icon="mobile">
+    Cross-platform mobile development framework
+  </Card>
+  <Card title="Expo Router" icon="route">
+    File-based routing for app structure and navigation
+  </Card>
+  <Card title="NativeWind" icon="palette">
+    Tailwind CSS for React Native styling
+  </Card>
+  <Card title="React Native Reanimated" icon="wand-magic-sparkles">
+    Motion and drag interactions with Gesture Handler
+  </Card>
+  <Card title="FlashList" icon="bolt">
+    High-performance lists for scroll-heavy feeds
+  </Card>
+</CardGroup>
+
+### Backend
+
+<CardGroup cols={2}>
+  <Card title="Convex" icon="database">
+    Database, realtime queries, mutations, actions, and cron jobs
+  </Card>
+  <Card title="Convex Auth" icon="lock">
+    Authentication and session management
+  </Card>
+  <Card title="TMDB" icon="film">
+    External show metadata source
+  </Card>
+  <Card title="Twilio Verify" icon="message">
+    Phone OTP delivery
+  </Card>
+  <Card title="Gemini" icon="brain">
+    Embeddings for personalized recommendations and semantic retrieval
+  </Card>
+</CardGroup>
+
+## Architecture Overview
+
+Plotlist is built on a **modern, realtime architecture** that separates client and backend concerns:
+
+### Core Backend Domains
+
+- **`users`**: Profiles, onboarding, visibility, export, and deletion
+- **`shows`**: TMDB ingestion, catalog search, details caching, provider links, and season metadata
+- **`watchStates`, `watchLogs`, `episodeProgress`**: Tracking and completion state
+- **`reviews`, `likes`, `comments`**: Social content and engagement
+- **`lists`, `listItems`**: User-curated collections
+- **`feed`, `follows`, `contacts`**: Social graph, activity, and contact discovery
+- **`releaseCalendar`**: Cached future episode data and user-specific calendar views
+- **`reports`**: Moderation workflow for user-generated content
+- **`embeddings`**: Taste profiles, recommendation rails, similar users, and semantic search
+
+### Repository Layout
+
+```text
+app/          Expo Router screens and flows
+components/   Reusable UI building blocks
+convex/       Schema, queries, mutations, actions, auth, and background jobs
+lib/          Client helpers for auth, formatting, contacts, preferences, and caching
+```
+
+## Data Model at a Glance
+
+The main tables defined in Convex include:
+
+- **`users`** - User profiles and preferences
+- **`shows`** - TV show catalog
+- **`watchStates`** - User tracking status (watchlist, watching, completed, dropped)
+- **`watchLogs`** - Episode and show watch history
+- **`episodeProgress`** - Episode-level tracking
+- **`reviews`** - Show and episode ratings/reviews
+- **`follows`** - Social graph connections
+- **`contactSyncEntries`** - Privacy-preserving contact discovery
+- **`likes`** - Engagement on reviews, logs, and lists
+- **`comments`** - Social commenting
+- **`lists`** - User-curated show collections
+- **`listItems`** - Shows within lists
+- **`feedItems`** - Personalized activity feed
+- **TMDB cache tables** - For search, lists, and details
+- **Release calendar tables** - For sync state and release events
+- **Embedding/taste-profile tables** - For recommendations
+- **Moderation/report tables** - For content moderation
+
+<Note>
+Plotlist is **TV-only**. The catalog and recommendation flows are designed around shows and episodes, not movies.
+</Note>
+
+## License
+
+This project is licensed under **PolyForm-Noncommercial-1.0.0**. Non-commercial use is allowed under the terms in the LICENSE file.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get Plotlist running locally in minutes
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Detailed setup guide with all dependencies and services
+  </Card>
+</CardGroup>

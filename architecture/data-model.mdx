@@ -1,0 +1,789 @@
+---
+title: Data Model
+description: Complete database schema with all tables, fields, relationships, and indexes
+---
+
+The Plotlist database schema is defined in `convex/schema.ts` and includes tables for users, shows, social features, AI embeddings, and caching.
+
+## Schema Definition
+
+All tables are defined using Convex's schema builder:
+
+```typescript convex/schema.ts
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+import { authTables } from "@convex-dev/auth/server";
+
+export default defineSchema({
+  ...authTables,
+  users: defineTable({ ... }),
+  shows: defineTable({ ... }),
+  // ... more tables
+});
+```
+
+## Core Tables
+
+### users
+
+User profiles with Convex Auth integration.
+
+<ParamField path="name" type="string (optional)">
+  User's display name from auth provider
+</ParamField>
+
+<ParamField path="email" type="string (optional)">
+  Email address (if provided)
+</ParamField>
+
+<ParamField path="phone" type="string (optional)">
+  Phone number for authentication
+</ParamField>
+
+<ParamField path="phoneHash" type="string (optional)">
+  Hashed phone number for privacy-preserving contact matching
+</ParamField>
+
+<ParamField path="username" type="string (optional)">
+  Unique username for profile URLs
+</ParamField>
+
+<ParamField path="displayName" type="string (optional)">
+  Public display name
+</ParamField>
+
+<ParamField path="bio" type="string (optional)">
+  User biography
+</ParamField>
+
+<ParamField path="avatarStorageId" type="Id<_storage> (optional)">
+  Reference to uploaded avatar image in Convex storage
+</ParamField>
+
+<ParamField path="searchText" type="string (optional)">
+  Searchable text combining username and display name
+</ParamField>
+
+<ParamField path="isAdmin" type="boolean (optional)">
+  Admin flag for moderation access
+</ParamField>
+
+<ParamField path="countsFollowers" type="number (optional)">
+  Denormalized follower count
+</ParamField>
+
+<ParamField path="countsFollowing" type="number (optional)">
+  Denormalized following count
+</ParamField>
+
+<ParamField path="countsReviews" type="number (optional)">
+  Total reviews written
+</ParamField>
+
+<ParamField path="countsWatchlist" type="number (optional)">
+  Shows in watchlist
+</ParamField>
+
+<ParamField path="countsWatching" type="number (optional)">
+  Shows currently watching
+</ParamField>
+
+<ParamField path="countsCompleted" type="number (optional)">
+  Shows completed
+</ParamField>
+
+<ParamField path="onboardingStep" type="'profile' | 'follow' | 'shows' | 'complete' (optional)">
+  Current onboarding progress
+</ParamField>
+
+<ParamField path="favoriteShowIds" type="Id<shows>[] (optional)">
+  User's favorite shows for taste profiling
+</ParamField>
+
+<ParamField path="profileVisibility" type="ProfileVisibility (optional)">
+  Privacy settings for profile sections
+</ParamField>
+
+<ParamField path="releaseCalendarPreferences" type="object (optional)">
+  Calendar filter preferences (selected streaming providers)
+</ParamField>
+
+**Indexes:**
+- `by_email`: Email lookup
+- `by_phone`: Phone number lookup  
+- `by_phoneHash`: Contact matching
+- `by_username`: Username uniqueness and lookup
+- `by_createdAt`: User creation time
+- `search_users`: Full-text search on `searchText`
+
+### shows
+
+TV show catalog sourced from TMDB.
+
+<ParamField path="externalSource" type="string">
+  Source identifier (currently always "tmdb")
+</ParamField>
+
+<ParamField path="externalId" type="string">
+  TMDB show ID
+</ParamField>
+
+<ParamField path="title" type="string">
+  Show title
+</ParamField>
+
+<ParamField path="originalTitle" type="string (optional)">
+  Original title in native language
+</ParamField>
+
+<ParamField path="year" type="number (optional)">
+  First air year
+</ParamField>
+
+<ParamField path="overview" type="string (optional)">
+  Show description/synopsis
+</ParamField>
+
+<ParamField path="posterUrl" type="string (optional)">
+  Poster image URL from TMDB
+</ParamField>
+
+<ParamField path="backdropUrl" type="string (optional)">
+  Backdrop image URL from TMDB
+</ParamField>
+
+<ParamField path="genreIds" type="number[] (optional)">
+  TMDB genre IDs (e.g., 35 for Comedy, 18 for Drama)
+</ParamField>
+
+<ParamField path="originalLanguage" type="string (optional)">
+  ISO 639-1 language code
+</ParamField>
+
+<ParamField path="originCountries" type="string[] (optional)">
+  Country codes where show originated
+</ParamField>
+
+<ParamField path="tmdbPopularity" type="number (optional)">
+  TMDB popularity score
+</ParamField>
+
+<ParamField path="tmdbVoteAverage" type="number (optional)">
+  Average TMDB user rating
+</ParamField>
+
+<ParamField path="searchText" type="string">
+  Searchable text for full-text search
+</ParamField>
+
+**Indexes:**
+- `by_external`: Lookup by (externalSource, externalId)
+- `search_shows`: Full-text search on title and metadata
+
+## Tracking Tables
+
+### watchStates
+
+User's current relationship with a show (watchlist, watching, completed, dropped).
+
+<ParamField path="userId" type="Id<users>">
+  User who owns this state
+</ParamField>
+
+<ParamField path="showId" type="Id<shows>">
+  Show this state applies to
+</ParamField>
+
+<ParamField path="status" type="'watchlist' | 'watching' | 'completed' | 'dropped'">
+  Current watch status
+</ParamField>
+
+<ParamField path="updatedAt" type="number">
+  Last status change timestamp
+</ParamField>
+
+**Indexes:**
+- `by_user_updatedAt`: User's states sorted by recency
+- `by_user_show`: Unique state per user-show pair
+
+### watchLogs
+
+History of watch events and episode logs.
+
+<ParamField path="userId" type="Id<users>">
+  User who logged the watch
+</ParamField>
+
+<ParamField path="showId" type="Id<shows>">
+  Show that was watched
+</ParamField>
+
+<ParamField path="watchedAt" type="number">
+  When the watch occurred
+</ParamField>
+
+<ParamField path="note" type="string (optional)">
+  Optional note about the watch
+</ParamField>
+
+<ParamField path="seasonNumber" type="number (optional)">
+  Season number (if episode-specific)
+</ParamField>
+
+<ParamField path="episodeNumber" type="number (optional)">
+  Episode number (if episode-specific)
+</ParamField>
+
+<ParamField path="episodeTitle" type="string (optional)">
+  Episode title for display
+</ParamField>
+
+**Indexes:**
+- `by_user_watchedAt`: User's watch history
+- `by_show_watchedAt`: All watches for a show
+- `by_watchedAt`: Global watch timeline
+
+### episodeProgress
+
+Per-episode watch tracking.
+
+<ParamField path="userId" type="Id<users>">
+  User
+</ParamField>
+
+<ParamField path="showId" type="Id<shows>">
+  Show
+</ParamField>
+
+<ParamField path="seasonNumber" type="number">
+  Season number
+</ParamField>
+
+<ParamField path="episodeNumber" type="number">
+  Episode number
+</ParamField>
+
+<ParamField path="watchedAt" type="number">
+  When episode was marked watched
+</ParamField>
+
+**Indexes:**
+- `by_user_show`: All progress for user+show
+- `by_user_watchedAt`: User's episode timeline
+- `by_user_show_season_episode`: Unique episode progress
+
+### reviews
+
+User reviews and ratings for shows or episodes.
+
+<ParamField path="authorId" type="Id<users>">
+  Review author
+</ParamField>
+
+<ParamField path="showId" type="Id<shows>">
+  Show being reviewed
+</ParamField>
+
+<ParamField path="rating" type="number">
+  Star rating (0-5)
+</ParamField>
+
+<ParamField path="reviewText" type="string (optional)">
+  Written review content
+</ParamField>
+
+<ParamField path="spoiler" type="boolean">
+  Whether review contains spoilers
+</ParamField>
+
+<ParamField path="seasonNumber" type="number (optional)">
+  If reviewing specific episode
+</ParamField>
+
+<ParamField path="episodeNumber" type="number (optional)">
+  If reviewing specific episode
+</ParamField>
+
+**Indexes:**
+- `by_show_createdAt`: Reviews for a show
+- `by_author_createdAt`: User's review history
+- `by_author_show`: One review per user per show
+- `by_createdAt`: Global review timeline
+- `by_show_episode`: Reviews for specific episode
+
+## Social Tables
+
+### follows
+
+Follower/following relationships.
+
+<ParamField path="followerId" type="Id<users>">
+  User who is following
+</ParamField>
+
+<ParamField path="followeeId" type="Id<users>">
+  User being followed
+</ParamField>
+
+<ParamField path="createdAt" type="number">
+  When follow relationship was created
+</ParamField>
+
+**Indexes:**
+- `by_follower_createdAt`: Users someone is following
+- `by_followee_createdAt`: Users following someone
+- `by_pair`: Unique follow relationship
+
+### contactSyncEntries
+
+Privacy-preserving contact matching.
+
+<ParamField path="ownerId" type="Id<users>">
+  User who owns this contact
+</ParamField>
+
+<ParamField path="sourceRecordId" type="string (optional)">
+  Device contact ID
+</ParamField>
+
+<ParamField path="displayName" type="string">
+  Contact name from device
+</ParamField>
+
+<ParamField path="contactHash" type="string">
+  Hashed phone number for matching
+</ParamField>
+
+<ParamField path="matchedUserId" type="Id<users> (optional)">
+  Matched Plotlist user (if found)
+</ParamField>
+
+<ParamField path="invitedAt" type="number (optional)">
+  When SMS invite was sent
+</ParamField>
+
+**Indexes:**
+- `by_owner_updatedAt`: User's contacts
+- `by_owner_contactHash`: Prevent duplicate contacts
+- `by_matchedUserId`: Find all contacts matching a user
+
+### feedItems
+
+Activity feed entries.
+
+<ParamField path="ownerId" type="Id<users>">
+  User whose feed this appears in
+</ParamField>
+
+<ParamField path="actorId" type="Id<users>">
+  User who performed the action
+</ParamField>
+
+<ParamField path="type" type="'review' | 'log'">
+  Type of activity
+</ParamField>
+
+<ParamField path="targetId" type="string">
+  ID of the review or log
+</ParamField>
+
+<ParamField path="showId" type="Id<shows>">
+  Show involved in activity
+</ParamField>
+
+<ParamField path="timestamp" type="number">
+  Activity timestamp (from source object)
+</ParamField>
+
+**Indexes:**
+- `by_owner_timestamp`: User's feed sorted by time
+- `by_target`: Find feed items for specific activity
+
+### likes
+
+Likes on reviews, logs, and lists.
+
+<ParamField path="userId" type="Id<users>">
+  User who liked
+</ParamField>
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'">
+  What was liked
+</ParamField>
+
+<ParamField path="targetId" type="string">
+  ID of liked object
+</ParamField>
+
+**Indexes:**
+- `by_user_createdAt`: User's like history
+- `by_target_createdAt`: All likes for an object
+- `by_user_target`: Unique like per user per target
+
+### comments
+
+Comments on reviews, logs, and lists.
+
+<ParamField path="authorId" type="Id<users>">
+  Comment author
+</ParamField>
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'">
+  What was commented on
+</ParamField>
+
+<ParamField path="targetId" type="string">
+  ID of target object
+</ParamField>
+
+<ParamField path="text" type="string">
+  Comment content
+</ParamField>
+
+**Indexes:**
+- `by_target_createdAt`: Comments for an object
+- `by_author_createdAt`: User's comment history
+
+### lists
+
+User-curated show lists.
+
+<ParamField path="ownerId" type="Id<users>">
+  List owner
+</ParamField>
+
+<ParamField path="title" type="string">
+  List title
+</ParamField>
+
+<ParamField path="description" type="string (optional)">
+  List description
+</ParamField>
+
+<ParamField path="isPublic" type="boolean">
+  Whether list is publicly visible
+</ParamField>
+
+<ParamField path="coverStorageId" type="Id<_storage> (optional)">
+  Custom cover image
+</ParamField>
+
+**Indexes:**
+- `by_owner_updatedAt`: User's lists
+
+### listItems
+
+Shows within lists with ordering.
+
+<ParamField path="listId" type="Id<lists>">
+  Parent list
+</ParamField>
+
+<ParamField path="showId" type="Id<shows>">
+  Show in list
+</ParamField>
+
+<ParamField path="position" type="number">
+  Order position in list
+</ParamField>
+
+**Indexes:**
+- `by_list_position`: Ordered list items
+- `by_list_show`: Check if show is in list
+
+## AI and Recommendation Tables
+
+### showEmbeddings
+
+Vector embeddings for show similarity and semantic search.
+
+<ParamField path="showId" type="Id<shows>">
+  Show this embedding represents
+</ParamField>
+
+<ParamField path="embeddingVersion" type="string">
+  Version identifier for cache invalidation
+</ParamField>
+
+<ParamField path="model" type="string">
+  AI model used (e.g., "gemini-embedding-2-preview")
+</ParamField>
+
+<ParamField path="dimensions" type="number">
+  Vector dimensions (1536)
+</ParamField>
+
+<ParamField path="inputText" type="string">
+  Text that was embedded
+</ParamField>
+
+<ParamField path="inputHash" type="string">
+  Hash of input for change detection
+</ParamField>
+
+<ParamField path="similarityEmbedding" type="number[]">
+  Vector for similarity search
+</ParamField>
+
+<ParamField path="retrievalEmbedding" type="number[]">
+  Vector for semantic search
+</ParamField>
+
+**Indexes:**
+- `by_showId`: Lookup embedding for show
+- `by_external`: Lookup by TMDB ID
+- `by_version_updatedAt`: Version-specific queries
+
+**Vector Indexes:**
+- `by_similarity_embedding`: 1536-dim similarity search
+- `by_retrieval_embedding`: 1536-dim semantic search
+
+### userTasteProfiles
+
+User taste embeddings for personalized recommendations.
+
+<ParamField path="userId" type="Id<users>">
+  User this profile represents
+</ParamField>
+
+<ParamField path="embeddingVersion" type="string">
+  Version for cache invalidation
+</ParamField>
+
+<ParamField path="signalFingerprint" type="string">
+  Hash of signals used to build profile
+</ParamField>
+
+<ParamField path="favoriteShowIds" type="Id<shows>[]">
+  User's favorites
+</ParamField>
+
+<ParamField path="favoriteThemes" type="string[]">
+  User's stated taste themes
+</ParamField>
+
+<ParamField path="positiveShowIds" type="Id<shows>[]">
+  Shows contributing positively to taste
+</ParamField>
+
+<ParamField path="negativeShowIds" type="Id<shows>[]">
+  Shows contributing negatively (dropped, low-rated)
+</ParamField>
+
+<ParamField path="similarityEmbedding" type="number[]">
+  Centroid embedding representing user taste
+</ParamField>
+
+**Indexes:**
+- `by_userId`: One profile per user
+- `by_updatedAt`: Stale profile detection
+
+**Vector Indexes:**
+- `by_similarity_embedding`: Find similar-taste users
+
+### userTasteCaches
+
+Cached recommendation results.
+
+<ParamField path="userId" type="Id<users>">
+  User
+</ParamField>
+
+<ParamField path="themeKey" type="string">
+  Theme or query key (e.g., "comfort comedy")
+</ParamField>
+
+<ParamField path="recommendations" type="RecommendationResult[]">
+  Cached recommendation list with reasons
+</ParamField>
+
+<ParamField path="expiresAt" type="number">
+  Cache expiration (6-hour TTL)
+</ParamField>
+
+**Indexes:**
+- `by_user_theme`: Lookup cache by theme
+
+## Cache Tables
+
+### tmdbDetailsCache
+
+Cached show detail responses from TMDB API.
+
+<ParamField path="externalSource" type="string">
+  Always "tmdb"
+</ParamField>
+
+<ParamField path="externalId" type="string">
+  TMDB show ID
+</ParamField>
+
+<ParamField path="payload" type="any">
+  Full TMDB API response
+</ParamField>
+
+<ParamField path="fetchedAt" type="number">
+  When cached
+</ParamField>
+
+<ParamField path="expiresAt" type="number">
+  Cache expiration timestamp
+</ParamField>
+
+**Indexes:**
+- `by_external`: Lookup cached details
+- `by_expiresAt`: Cleanup expired entries
+
+### tmdbSearchCache
+
+Cached TMDB search results.
+
+<ParamField path="query" type="string">
+  Search query
+</ParamField>
+
+<ParamField path="results" type="any">
+  TMDB search results
+</ParamField>
+
+<ParamField path="expiresAt" type="number">
+  Cache TTL
+</ParamField>
+
+**Indexes:**
+- `by_query`: Lookup cached search
+- `by_expiresAt`: Cleanup
+
+### tmdbListCache
+
+Cached TMDB list responses (trending, popular, etc.).
+
+<ParamField path="category" type="string">
+  List category (e.g., "trending", "popular")
+</ParamField>
+
+<ParamField path="results" type="any">
+  TMDB list response
+</ParamField>
+
+<ParamField path="expiresAt" type="number">
+  Cache TTL
+</ParamField>
+
+**Indexes:**
+- `by_category`: Lookup cached list
+- `by_expiresAt`: Cleanup
+
+## Background Job Tables
+
+### tmdbImportJobs
+
+Batch import jobs for TMDB catalog.
+
+<ParamField path="kind" type="'top_tv'">
+  Job type
+</ParamField>
+
+<ParamField path="status" type="'queued' | 'running' | 'completed' | 'failed'">
+  Job status
+</ParamField>
+
+<ParamField path="targetCount" type="number">
+  Target number of shows to import
+</ParamField>
+
+<ParamField path="nextPage" type="number">
+  Next TMDB page to fetch
+</ParamField>
+
+<ParamField path="showsProcessed" type="number">
+  Shows imported so far
+</ParamField>
+
+**Indexes:**
+- `by_createdAt`: Job history
+- `by_status_createdAt`: Active jobs
+
+### showEmbeddingJobs
+
+Batch jobs for generating show embeddings.
+
+<ParamField path="kind" type="'show_catalog'">
+  Job type
+</ParamField>
+
+<ParamField path="status" type="'queued' | 'running' | 'completed' | 'failed'">
+  Job status
+</ParamField>
+
+<ParamField path="batchSize" type="number">
+  Shows per batch (default 20)
+</ParamField>
+
+<ParamField path="embeddedCount" type="number">
+  Embeddings generated
+</ParamField>
+
+**Indexes:**
+- `by_createdAt`: Job history
+- `by_status_createdAt`: Active jobs
+
+## Moderation Tables
+
+### reports
+
+User-submitted content reports.
+
+<ParamField path="reporterId" type="Id<users>">
+  User who reported
+</ParamField>
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'">
+  What was reported
+</ParamField>
+
+<ParamField path="targetId" type="string">
+  ID of reported content
+</ParamField>
+
+<ParamField path="reason" type="string (optional)">
+  Report reason
+</ParamField>
+
+<ParamField path="status" type="'open' | 'resolved'">
+  Resolution status
+</ParamField>
+
+<ParamField path="action" type="'dismiss' | 'delete' (optional)">
+  Admin action taken
+</ParamField>
+
+**Indexes:**
+- `by_reporter_createdAt`: Reports by user
+
+## Relationships
+
+```mermaid
+erDiagram
+    users ||--o{ watchStates : has
+    users ||--o{ watchLogs : creates
+    users ||--o{ episodeProgress : tracks
+    users ||--o{ reviews : writes
+    users ||--o{ follows : follows
+    users ||--o{ lists : creates
+    users ||--o{ feedItems : receives
+    users ||--o{ userTasteProfiles : has
+    
+    shows ||--o{ watchStates : tracked-in
+    shows ||--o{ watchLogs : logged-in
+    shows ||--o{ episodeProgress : tracked-in
+    shows ||--o{ reviews : reviewed-in
+    shows ||--o{ listItems : appears-in
+    shows ||--o{ showEmbeddings : has
+    shows ||--o{ releaseEvents : has
+    
+    lists ||--o{ listItems : contains
+    
+    reviews ||--o{ likes : receives
+    reviews ||--o{ comments : receives
+```

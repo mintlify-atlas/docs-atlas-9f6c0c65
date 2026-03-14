@@ -1,0 +1,514 @@
+---
+title: "Phone Verification"
+description: "Phone number OTP verification with Twilio"
+icon: "mobile"
+---
+
+## Overview
+
+Plotlist uses **Twilio Verify** for phone number verification. Users receive a 6-digit OTP via SMS to verify their phone number during authentication.
+
+## Phone Number Normalization
+
+All phone numbers are normalized to E.164 format before processing.
+
+### normalizePhoneNumber
+
+Converts phone numbers to E.164 format (`+[country code][number]`).
+
+<ParamField path="value" type="string" required>
+  Raw phone number input (can include formatting characters)
+</ParamField>
+
+<ResponseField name="normalizedPhone" type="string | null">
+  E.164 formatted phone number (e.g., `+15551234567`) or `null` if invalid
+</ResponseField>
+
+#### Implementation
+
+```typescript convex/phone.ts
+const US_COUNTRY_CODE = "1";
+
+export function normalizePhoneNumber(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  // Handle numbers starting with +
+  if (trimmed.startsWith("+")) {
+    const digits = trimmed.slice(1).replace(/\D/g, "");
+    if (digits.length < 8 || digits.length > 15) {
+      return null;
+    }
+    return `+${digits}`;
+  }
+
+  // Handle US numbers without country code
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length === 10) {
+    return `+${US_COUNTRY_CODE}${digits}`;
+  }
+  if (digits.length === 11 && digits.startsWith(US_COUNTRY_CODE)) {
+    return `+${digits}`;
+  }
+  return null;
+}
+```
+
+#### Examples
+
+```typescript
+normalizePhoneNumber("(555) 123-4567")  // "+15551234567"
+normalizePhoneNumber("555-123-4567")    // "+15551234567"
+normalizePhoneNumber("+1 555 123 4567") // "+15551234567"
+normalizePhoneNumber("+44 20 7946 0958") // "+442079460958"
+normalizePhoneNumber("invalid")          // null
+```
+
+## Phone Number Hashing
+
+Phone numbers are hashed using HMAC-SHA256 for privacy-preserving contact matching.
+
+### hashPhoneNumber
+
+Generates a secure hash of a phone number for contact matching.
+
+<ParamField path="normalizedPhone" type="string" required>
+  E.164 formatted phone number
+</ParamField>
+
+<ResponseField name="hash" type="string">
+  Hexadecimal HMAC-SHA256 hash of the phone number
+</ResponseField>
+
+#### Implementation
+
+```typescript convex/phone.ts
+async function hmacSha256Hex(value: string, secret: string) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(value));
+  return Array.from(new Uint8Array(signature))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function hashPhoneNumber(normalizedPhone: string) {
+  const secret = requireEnv("CONTACT_HASH_SECRET");
+  const sanitized = normalizePhoneNumber(normalizedPhone);
+  if (!sanitized) {
+    throw new Error("Invalid phone number");
+  }
+  return await hmacSha256Hex(sanitized, secret);
+}
+```
+
+<Warning>
+  **Secret Management:** The `CONTACT_HASH_SECRET` environment variable must be set to a secure random value. Changing this secret will break contact matching for existing users.
+</Warning>
+
+## Sending Verification Codes
+
+### sendPhoneVerificationCode
+
+Sends a verification code via SMS using Twilio Verify.
+
+<ParamField path="phoneNumber" type="string" required>
+  Phone number to verify (will be normalized)
+</ParamField>
+
+#### Implementation
+
+```typescript convex/phone.ts
+export async function sendPhoneVerificationCode(phoneNumber: string) {
+  const normalizedPhone = normalizePhoneNumber(phoneNumber);
+  if (!normalizedPhone) {
+    throw new Error("Enter a valid phone number");
+  }
+  
+  // Check app review bypass
+  if (matchesAppReviewBypass(normalizedPhone)) {
+    return;
+  }
+  
+  const serviceSid = requireEnv("TWILIO_VERIFY_SERVICE_SID");
+  await twilioRequest(
+    `https://verify.twilio.com/v2/Services/${serviceSid}/Verifications`,
+    {
+      To: normalizedPhone,
+      Channel: "sms",
+    },
+  );
+}
+```
+
+#### Twilio API Integration
+
+```typescript convex/phone.ts
+function twilioAuthHeader() {
+  const accountSid = requireEnv("TWILIO_ACCOUNT_SID");
+  const authToken = requireEnv("TWILIO_AUTH_TOKEN");
+  return `Basic ${btoa(`${accountSid}:${authToken}`)}`;
+}
+
+async function twilioRequest(url: string, body: Record<string, string>) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: twilioAuthHeader(),
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: encodeFormBody(body),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Twilio request failed: ${response.status} ${errorText}`);
+  }
+
+  return response;
+}
+```
+
+## Verifying Codes
+
+### verifyPhoneVerificationCode
+
+Verifies a code sent to a phone number.
+
+<ParamField path="phoneNumber" type="string" required>
+  Phone number that received the code
+</ParamField>
+
+<ParamField path="code" type="string" required>
+  6-digit verification code from SMS
+</ParamField>
+
+<ResponseField name="verified" type="boolean">
+  `true` if code is valid, `false` otherwise
+</ResponseField>
+
+#### Implementation
+
+```typescript convex/phone.ts
+export async function verifyPhoneVerificationCode(
+  phoneNumber: string,
+  code: string,
+) {
+  const normalizedPhone = normalizePhoneNumber(phoneNumber);
+  if (!normalizedPhone) {
+    throw new Error("Enter a valid phone number");
+  }
+
+  const trimmedCode = code.trim();
+  if (!trimmedCode) {
+    throw new Error("Enter the verification code we sent you.");
+  }
+
+  // Check app review bypass
+  if (matchesAppReviewBypass(normalizedPhone, trimmedCode)) {
+    return true;
+  }
+
+  const serviceSid = requireEnv("TWILIO_VERIFY_SERVICE_SID");
+  const response = await twilioRequest(
+    `https://verify.twilio.com/v2/Services/${serviceSid}/VerificationCheck`,
+    {
+      To: normalizedPhone,
+      Code: trimmedCode,
+    },
+  );
+  
+  const payload = (await response.json()) as { status?: string; valid?: boolean };
+  return payload.valid === true || payload.status === "approved";
+}
+```
+
+## Start Verification Action
+
+### startVerification
+
+Public action to initiate phone verification with rate limiting.
+
+<ParamField path="phone" type="string" required>
+  Phone number to verify
+</ParamField>
+
+#### Implementation
+
+```typescript convex/phone.ts
+import { action } from "./_generated/server";
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+
+export const startVerification = action({
+  args: {
+    phone: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const normalizedPhone = normalizePhoneNumber(args.phone);
+    if (!normalizedPhone) {
+      throw new Error("Enter a valid phone number");
+    }
+
+    // Rate limit: 5 attempts per 10 minutes
+    await ctx.runMutation(internal.rateLimit.enforce, {
+      key: `phone-verification:${normalizedPhone}`,
+      limit: 5,
+      windowMs: 10 * 60 * 1000,
+    });
+
+    await sendPhoneVerificationCode(normalizedPhone);
+    return null;
+  },
+});
+```
+
+#### Usage in Client
+
+```tsx
+import { useAction } from "convex/react";
+import { api } from "../convex/_generated/api";
+
+function PhoneVerification() {
+  const startVerification = useAction(api.phone.startVerification);
+  
+  const handleSendCode = async (phone: string) => {
+    try {
+      await startVerification({ phone });
+      // Code sent successfully
+    } catch (error) {
+      // Handle error (invalid phone, rate limit, etc.)
+    }
+  };
+}
+```
+
+## Rate Limiting
+
+Phone verification is rate-limited to prevent abuse:
+
+- **Limit:** 5 verification attempts per phone number
+- **Window:** 10 minutes
+- **Scope:** Per normalized phone number
+
+### Rate Limit Implementation
+
+```typescript convex/rateLimit.ts
+export async function rateLimit(
+  ctx: MutationCtx,
+  key: string,
+  limit: number,
+  windowMs: number,
+) {
+  const now = Date.now();
+  const existing = await ctx.db
+    .query("rateLimits")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .unique();
+
+  if (!existing || existing.resetAt <= now) {
+    // Create or reset rate limit entry
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        count: 1,
+        resetAt: now + windowMs,
+      });
+    } else {
+      await ctx.db.insert("rateLimits", {
+        key,
+        count: 1,
+        resetAt: now + windowMs,
+      });
+    }
+    return;
+  }
+
+  if (existing.count >= limit) {
+    throw new Error("Rate limit exceeded");
+  }
+
+  await ctx.db.patch(existing._id, {
+    count: existing.count + 1,
+  });
+}
+```
+
+<Warning>
+  **Rate Limit Errors:** When the rate limit is exceeded, a "Rate limit exceeded" error is thrown. The client should handle this gracefully and inform the user to wait before trying again.
+</Warning>
+
+## App Review Bypass
+
+For app store review, a test phone number can be configured to bypass actual SMS sending.
+
+### Configuration
+
+```bash .env
+# Enable bypass for app review
+ALLOW_APP_REVIEW_OTP_BYPASS=true
+
+# Test credentials (defaults shown)
+APP_REVIEW_TEST_PHONE=+15551234567
+APP_REVIEW_TEST_CODE=123456
+```
+
+### Implementation
+
+```typescript convex/phone.ts
+const APP_REVIEW_TEST_PHONE = "+15551234567";
+const APP_REVIEW_TEST_CODE = "123456";
+
+function isAppReviewBypassEnabled() {
+  return process.env.ALLOW_APP_REVIEW_OTP_BYPASS === "true";
+}
+
+function getAppReviewPhone() {
+  return process.env.APP_REVIEW_TEST_PHONE ?? APP_REVIEW_TEST_PHONE;
+}
+
+function getAppReviewCode() {
+  return process.env.APP_REVIEW_TEST_CODE ?? APP_REVIEW_TEST_CODE;
+}
+
+function matchesAppReviewBypass(phoneNumber: string, code?: string) {
+  if (!isAppReviewBypassEnabled()) {
+    return false;
+  }
+
+  const normalizedBypassPhone = normalizePhoneNumber(getAppReviewPhone());
+  if (!normalizedBypassPhone || normalizedBypassPhone !== phoneNumber) {
+    return false;
+  }
+
+  if (code === undefined) {
+    return true;
+  }
+
+  return code === getAppReviewCode();
+}
+```
+
+<Warning>
+  **Production Security:** Always set `ALLOW_APP_REVIEW_OTP_BYPASS=false` in production environments. This bypass should only be enabled during app store review.
+</Warning>
+
+## Verification Flow
+
+<Steps>
+  <Step title="User enters phone number">
+    Client calls `startVerification` action with phone number
+  </Step>
+  
+  <Step title="Phone number normalized">
+    Server normalizes phone to E.164 format (e.g., `+15551234567`)
+  </Step>
+  
+  <Step title="Rate limit check">
+    Server checks if phone has exceeded 5 attempts in 10 minutes
+  </Step>
+  
+  <Step title="Twilio sends SMS">
+    Twilio Verify sends 6-digit code via SMS (or bypass for test phone)
+  </Step>
+  
+  <Step title="User enters code">
+    Client submits phone number and code to auth system
+  </Step>
+  
+  <Step title="Code verification">
+    Server verifies code with Twilio (or checks bypass code)
+  </Step>
+  
+  <Step title="Authentication">
+    If valid, user is authenticated and account created/retrieved
+  </Step>
+</Steps>
+
+## Security Considerations
+
+<Warning>
+  **Phone Number Privacy:** Phone numbers are considered PII and should be handled securely. Hashed versions are used for contact matching to preserve privacy.
+</Warning>
+
+<Warning>
+  **Code Expiration:** Twilio verification codes expire after 10 minutes by default. Inform users to enter the code promptly.
+</Warning>
+
+<Warning>
+  **SMS Delivery:** SMS delivery can be delayed or fail. Provide a "resend code" option with appropriate cooldown (e.g., 30 seconds).
+</Warning>
+
+<Warning>
+  **International Numbers:** The current implementation assumes US numbers by default. For international support, update `normalizePhoneNumber` to handle country code detection.
+</Warning>
+
+## Error Handling
+
+### Common Errors
+
+| Error | Cause | Solution |
+|-------|-------|----------|
+| "Enter a valid phone number" | Invalid phone format | Validate phone before submission |
+| "Rate limit exceeded" | Too many attempts | Wait 10 minutes before retrying |
+| "Twilio request failed: 400" | Invalid Twilio configuration | Check environment variables |
+| "Twilio request failed: 429" | Twilio rate limit | Implement exponential backoff |
+| "Enter the verification code we sent you." | Empty code submitted | Require 6-digit code |
+
+### Client-Side Example
+
+```tsx
+const handleSendCode = async (phone: string) => {
+  const normalized = normalizePhoneNumber(phone);
+  if (!normalized) {
+    Alert.alert("Invalid number", "Enter a valid phone number to continue.");
+    return;
+  }
+  
+  try {
+    await startVerification({ phone: normalized });
+    setStep("code");
+  } catch (error) {
+    if (error.message === "Rate limit exceeded") {
+      Alert.alert(
+        "Too many attempts",
+        "Please wait a few minutes before requesting a new code."
+      );
+    } else {
+      Alert.alert("Could not send code", String(error));
+    }
+  }
+};
+```
+
+## Environment Variables
+
+Required environment variables:
+
+```bash .env
+# Twilio Configuration
+TWILIO_ACCOUNT_SID=your_account_sid
+TWILIO_AUTH_TOKEN=your_auth_token
+TWILIO_VERIFY_SERVICE_SID=your_verify_service_sid
+
+# Phone Number Hashing
+CONTACT_HASH_SECRET=your_random_secret_minimum_32_chars
+
+# Optional: App Review Bypass
+ALLOW_APP_REVIEW_OTP_BYPASS=false
+APP_REVIEW_TEST_PHONE=+15551234567
+APP_REVIEW_TEST_CODE=123456
+```
+
+## Related Documentation
+
+- [Authentication](/backend/auth) - Full authentication flow with phone verification
+- [Data Model](/architecture/data-model) - Database schema including user tables
+- [Contact Sync](/backend/contacts) - Privacy-preserving contact matching

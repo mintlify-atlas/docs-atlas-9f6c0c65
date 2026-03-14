@@ -1,0 +1,461 @@
+---
+title: Release Calendar
+description: Track upcoming episodes and manage release events for TV shows
+---
+
+The Release Calendar system automatically tracks upcoming episodes for shows on a user's watchlist, providing a personalized schedule of premiere dates, returning seasons, and finales.
+
+## Overview
+
+The release calendar:
+- Syncs episode data from TMDB for tracked shows
+- Caches release events for a 180-day window
+- Filters by streaming providers (Netflix, Apple TV, Max, etc.)
+- Supports multiple view modes: tonight, upcoming, premieres, returning, finales
+- Auto-refreshes stale data with background jobs
+
+## Release Event Types
+
+Each release event is categorized with flags:
+
+```typescript
+type ReleaseEventRecord = {
+  showId: string;
+  airDate: string;           // YYYY-MM-DD format
+  airDateTs: number;         // Timestamp for sorting
+  seasonNumber: number;
+  episodeNumber: number;
+  episodeTitle?: string | null;
+  isPremiere: boolean;       // S01E01
+  isReturningSeason: boolean; // S02+E01
+  isSeasonFinale: boolean;   // Last episode of season
+  isSeriesFinale: boolean;   // Last episode + ended status
+};
+```
+
+From `lib/releaseCalendar.ts:56-67`
+
+### Event Flag Logic
+
+Flags are computed based on episode position:
+
+```typescript
+export function getReleaseEventFlags(args: {
+  seasonNumber: number;
+  episodeNumber: number;
+  lastEpisodeNumber: number;
+  maxSeasonNumber: number;
+  showStatus?: string | null;
+}) {
+  const isPremiere = args.seasonNumber === 1 && args.episodeNumber === 1;
+  const isReturningSeason = args.seasonNumber > 1 && args.episodeNumber === 1;
+  const isSeasonFinale =
+    args.lastEpisodeNumber > 0 && args.episodeNumber === args.lastEpisodeNumber;
+  const normalizedStatus = (args.showStatus ?? "").toLowerCase();
+  const isSeriesFinale =
+    isSeasonFinale &&
+    args.seasonNumber === args.maxSeasonNumber &&
+    normalizedStatus === "ended";
+
+  return {
+    isPremiere,
+    isReturningSeason,
+    isSeasonFinale,
+    isSeriesFinale,
+  };
+}
+```
+
+From `lib/releaseCalendar.ts:154-177`
+
+## Queries
+
+### Get Home Preview
+
+Returns limited release data for the home screen.
+
+```typescript
+import { api } from "./_generated/api";
+
+const preview = await ctx.runQuery(api.releaseCalendar.getHomePreview, {
+  today: "2026-03-14", // YYYY-MM-DD format
+});
+```
+
+<ParamField path="today" type="string" required>
+  The current date in YYYY-MM-DD format
+</ParamField>
+
+<ResponseField name="providerOptions" type="array">
+  Available streaming providers with logos
+</ResponseField>
+
+<ResponseField name="selectedProviders" type="string[]">
+  User's selected provider filters
+</ResponseField>
+
+<ResponseField name="tonightGroups" type="ReleaseCalendarGroup[]">
+  Episodes airing tonight (limited to 3)
+</ResponseField>
+
+<ResponseField name="upcomingGroups" type="ReleaseCalendarGroup[]">
+  Future episodes (limited to 4)
+</ResponseField>
+
+<ResponseField name="staleShowIds" type="string[]">
+  Show IDs with expired cache that need refresh
+</ResponseField>
+
+From `convex/releaseCalendar.ts:591-629`
+
+### List For Me
+
+Returns paginated release events for a specific view.
+
+```typescript
+import { api } from "./_generated/api";
+
+const releases = await ctx.runQuery(api.releaseCalendar.listForMe, {
+  view: "upcoming",
+  today: "2026-03-14",
+  limit: 25,
+  cursor: "0",
+});
+```
+
+<ParamField path="view" type="enum" required>
+  Filter mode: `"tonight"` | `"upcoming"` | `"premieres"` | `"returning"` | `"finales"`
+</ParamField>
+
+<ParamField path="today" type="string" required>
+  Current date in YYYY-MM-DD format
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Max items per page (1-100, default 25)
+</ParamField>
+
+<ParamField path="cursor" type="string">
+  Pagination cursor (offset-based)
+</ParamField>
+
+<ParamField path="selectedProvidersOverride" type="string[]">
+  Override user's saved provider filter
+</ParamField>
+
+<ResponseField name="groups" type="ReleaseCalendarGroup[]">
+  Events grouped by air date
+</ResponseField>
+
+<ResponseField name="totalItems" type="number">
+  Total matching events across all pages
+</ResponseField>
+
+<ResponseField name="continueCursor" type="string">
+  Cursor for next page
+</ResponseField>
+
+<ResponseField name="isDone" type="boolean">
+  Whether all results have been returned
+</ResponseField>
+
+From `convex/releaseCalendar.ts:631-670`
+
+## Mutations
+
+### Set Provider Filter
+
+Update user's streaming provider filter.
+
+```typescript
+import { api } from "./_generated/api";
+
+await ctx.runMutation(api.releaseCalendar.setProviderFilter, {
+  selectedProviders: ["Netflix", "Apple TV", "Max"],
+});
+```
+
+<ParamField path="selectedProviders" type="string[]" required>
+  Provider names to filter by (empty array shows all)
+</ParamField>
+
+<ResponseField name="selectedProviders" type="string[]">
+  Normalized provider list after validation
+</ResponseField>
+
+From `convex/releaseCalendar.ts:573-589`
+
+## Actions
+
+### Refresh For Me
+
+Triggers background refresh for user's tracked shows.
+
+```typescript
+import { api } from "./_generated/api";
+
+const result = await ctx.runAction(api.releaseCalendar.refreshForMe, {});
+// { scheduledCount: 12 }
+```
+
+<Note>
+This action claims stale shows and schedules batch processing. The actual sync happens in the background.
+</Note>
+
+<ResponseField name="scheduledCount" type="number">
+  Number of shows scheduled for refresh
+</ResponseField>
+
+From `convex/releaseCalendar.ts:537-571`
+
+## Provider Filtering
+
+The system supports filtering by major streaming platforms:
+
+```typescript
+export const RELEASE_CALENDAR_PROVIDER_OPTIONS = [
+  { key: "netflix", name: "Netflix", logoUrl: "https://..." },
+  { key: "apple_tv", name: "Apple TV", logoUrl: "https://..." },
+  { key: "max", name: "Max", logoUrl: "https://..." },
+  { key: "disney_plus", name: "Disney+", logoUrl: "https://..." },
+  { key: "hulu", name: "Hulu", logoUrl: "https://..." },
+  { key: "prime_video", name: "Prime Video", logoUrl: "https://..." },
+  { key: "peacock", name: "Peacock", logoUrl: "https://..." },
+] as const;
+```
+
+From `lib/releaseCalendar.ts:3-39`
+
+Provider data comes from TMDB watch providers API and is cached in `tmdbDetailsCache` table.
+
+## Background Sync Process
+
+The calendar uses a multi-stage sync process:
+
+### 1. Stale Detection
+
+Shows are marked stale when:
+- No sync state exists
+- Sync state expired (12 hour TTL)
+- Sync status is not "running" or "scheduled"
+
+```typescript
+const RELEASE_SYNC_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+```
+
+From `convex/releaseCalendar.ts:30`
+
+### 2. Claim and Schedule
+
+The scheduler claims stale shows atomically:
+
+```typescript
+export const claimShowRefreshInternal = internalMutation({
+  args: {
+    showId: v.id("shows"),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("showReleaseSyncState")
+      .withIndex("by_showId", (q) => q.eq("showId", args.showId))
+      .unique();
+
+    if (existing) {
+      if (existing.status === "scheduled" || existing.status === "running") {
+        return false; // Already claimed
+      }
+      if (typeof existing.expiresAt === "number" && existing.expiresAt > args.now) {
+        return false; // Still fresh
+      }
+
+      await ctx.db.patch(existing._id, {
+        status: "scheduled",
+        updatedAt: args.now,
+      });
+      return true;
+    }
+
+    await ctx.db.insert("showReleaseSyncState", {
+      showId: args.showId,
+      status: "scheduled",
+      updatedAt: args.now,
+    });
+    return true;
+  },
+});
+```
+
+From `convex/releaseCalendar.ts:335-368`
+
+### 3. Batch Processing
+
+Shows are processed in batches of 6:
+
+```typescript
+const RELEASE_SYNC_BATCH_SIZE = 6;
+```
+
+From `convex/releaseCalendar.ts:32`
+
+Each batch:
+1. Fetches season and episode data from TMDB
+2. Filters episodes within 180-day window
+3. Replaces all release events for the show
+4. Updates sync state with new expiry
+5. Schedules next batch
+
+From `convex/releaseCalendar.ts:467-502`
+
+## Caching Strategy
+
+### Sync State Table
+
+Tracks sync status per show:
+
+```typescript
+showReleaseSyncState: defineTable({
+  showId: v.id("shows"),
+  syncedAt: v.optional(v.number()),
+  expiresAt: v.optional(v.number()),
+  status: v.union(
+    v.literal("idle"),
+    v.literal("scheduled"),
+    v.literal("running"),
+    v.literal("ready"),
+    v.literal("failed"),
+  ),
+  lastError: v.optional(v.string()),
+  updatedAt: v.number(),
+})
+  .index("by_showId", ["showId"])
+  .index("by_status_updatedAt", ["status", "updatedAt"])
+  .index("by_expiresAt", ["expiresAt"]);
+```
+
+From `convex/schema.ts:317-333`
+
+### Release Events Table
+
+Stores computed episode events:
+
+```typescript
+releaseEvents: defineTable({
+  showId: v.id("shows"),
+  airDate: v.string(),
+  airDateTs: v.number(),
+  seasonNumber: v.number(),
+  episodeNumber: v.number(),
+  episodeTitle: v.optional(v.string()),
+  isPremiere: v.boolean(),
+  isReturningSeason: v.boolean(),
+  isSeasonFinale: v.boolean(),
+  isSeriesFinale: v.boolean(),
+})
+  .index("by_show_airDateTs", ["showId", "airDateTs"])
+  .index("by_airDateTs", ["airDateTs"]);
+```
+
+From `convex/schema.ts:335-348`
+
+### TTL Configuration
+
+```typescript
+// Sync state expires after 12 hours
+const RELEASE_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
+
+// Only sync episodes within 180-day window
+const RELEASE_WINDOW_MS = 180 * 24 * 60 * 60 * 1000;
+```
+
+From `convex/releaseCalendar.ts:30-31`
+
+## Client Utilities
+
+### Build Calendar Data
+
+Client-side function to filter and paginate events:
+
+```typescript
+import { buildReleaseCalendarData } from "@/lib/releaseCalendar";
+
+const result = buildReleaseCalendarData({
+  shows,
+  today: "2026-03-14",
+  view: "upcoming",
+  selectedProviders: ["Netflix", "Apple TV"],
+  limit: 25,
+  cursor: "0",
+});
+```
+
+From `lib/releaseCalendar.ts:254-317`
+
+### Match Release View
+
+Filter events by view type:
+
+```typescript
+import { matchesReleaseView } from "@/lib/releaseCalendar";
+
+const isVisible = matchesReleaseView(
+  event,
+  "premieres",
+  "2026-03-14"
+);
+```
+
+From `lib/releaseCalendar.ts:179-202`
+
+## Example: Full Sync Flow
+
+```typescript
+import { api, internal } from "./_generated/api";
+
+// 1. User views release calendar
+const preview = await ctx.runQuery(api.releaseCalendar.getHomePreview, {
+  today: "2026-03-14",
+});
+
+// 2. If staleShowIds present, trigger refresh
+if (preview.staleShowIds.length > 0) {
+  await ctx.runAction(api.releaseCalendar.refreshForMe, {});
+}
+
+// 3. Background job finds stale shows
+const staleShowIds = await ctx.runQuery(
+  internal.releaseCalendar.getStaleTrackedShowIdsInternal,
+  { now: Date.now(), limit: 30 }
+);
+
+// 4. Claim shows and schedule batch
+for (const showId of staleShowIds) {
+  await ctx.runMutation(internal.releaseCalendar.claimShowRefreshInternal, {
+    showId,
+    now: Date.now(),
+  });
+}
+
+// 5. Batch processor fetches TMDB data and updates events
+await ctx.scheduler.runAfter(
+  0,
+  internal.releaseCalendar.refreshTrackedShowsBatch,
+  { showIds: staleShowIds }
+);
+```
+
+## Performance Considerations
+
+<Note>
+**Batch Size**: Limited to 6 shows per batch to avoid TMDB rate limits
+
+**Cache Duration**: 12-hour TTL balances freshness with API usage
+
+**Window Size**: 180-day window reduces storage while covering meaningful future dates
+</Note>
+
+## Related
+
+- [TMDB Integration](/backend/tmdb-integration) - Underlying API client
+- [Watch States](/backend/watch-states) - Determines tracked shows
+- [Data Model](/architecture/data-model) - Database table definitions

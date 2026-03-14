@@ -1,0 +1,451 @@
+---
+title: Lists
+description: Create ranked, public or private lists of TV shows with drag-and-drop reordering
+---
+
+## Overview
+
+Lists let users curate collections of shows with custom titles, descriptions, and cover images. Lists can be public (shared on profiles) or private (visible only to the owner). Each list maintains item order through a position-based system.
+
+<CardGroup cols={2}>
+  <Card title="Public & Private" icon="lock">
+    Control visibility with public/private toggle
+  </Card>
+  <Card title="Drag & Drop Reordering" icon="arrows-up-down">
+    Change list order via drag-and-drop UI
+  </Card>
+  <Card title="Custom Covers" icon="image">
+    Upload custom cover images for lists
+  </Card>
+  <Card title="Social Engagement" icon="heart">
+    Public lists can be liked and commented on
+  </Card>
+</CardGroup>
+
+## Creating Lists
+
+```typescript
+// From convex/lists.ts
+export const create = mutation({
+  args: {
+    title: v.string(),
+    description: v.optional(v.string()),
+    isPublic: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `list:${user._id}`, 20, 60 * 60 * 1000);
+    
+    const now = Date.now();
+    const listId = await ctx.db.insert("lists", {
+      ownerId: user._id,
+      title: args.title.slice(0, 120),
+      description: args.description?.slice(0, 2000),
+      isPublic: args.isPublic,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Update user's list count
+    await ctx.db.patch(user._id, {
+      countsLists: (user.countsLists ?? 0) + 1,
+    });
+
+    return listId;
+  },
+});
+```
+
+<Note>
+List creation is rate-limited to 20 lists per hour to prevent spam.
+</Note>
+
+## Updating Lists
+
+Users can update title, description, visibility, and cover image:
+
+```typescript
+export const update = mutation({
+  args: {
+    listId: v.id("lists"),
+    title: v.optional(v.string()),
+    description: v.optional(v.string()),
+    isPublic: v.optional(v.boolean()),
+    coverStorageId: v.optional(v.id("_storage")),
+  },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `list-update:${user._id}`, 20, 60 * 60 * 1000);
+    
+    const list = await ctx.db.get(args.listId);
+    if (!list) return;
+    if (list.ownerId !== user._id) {
+      throw new Error("Not allowed");
+    }
+
+    await ctx.db.patch(args.listId, {
+      title: args.title?.slice(0, 120) ?? list.title,
+      description: args.description?.slice(0, 2000) ?? list.description,
+      isPublic: args.isPublic ?? list.isPublic,
+      coverStorageId: args.coverStorageId ?? list.coverStorageId,
+      updatedAt: Date.now(),
+    });
+  },
+});
+```
+
+## Adding Shows to Lists
+
+### User Flow
+
+<Steps>
+  <Step title="Navigate to show page">
+    User opens a show detail screen
+  </Step>
+  <Step title="Tap 'Add to List'">
+    Button opens a modal showing all user's lists
+  </Step>
+  <Step title="Select list">
+    Checkboxes indicate current membership
+  </Step>
+  <Step title="Save changes">
+    Toggle list membership and dismiss modal
+  </Step>
+</Steps>
+
+### Backend Implementation
+
+```typescript
+// From convex/listItems.ts
+export const add = mutation({
+  args: { listId: v.id("lists"), showId: v.id("shows") },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `list-item:${user._id}`, 60, 60_000);
+    
+    const list = await ctx.db.get(args.listId);
+    if (!list || list.ownerId !== user._id) {
+      throw new Error("Not allowed");
+    }
+
+    // Check for duplicates
+    const existingItem = await ctx.db
+      .query("listItems")
+      .withIndex("by_list_show", (q) =>
+        q.eq("listId", args.listId).eq("showId", args.showId)
+      )
+      .unique();
+      
+    if (existingItem) {
+      throw new Error("Show already in list");
+    }
+
+    // Calculate next position
+    const existing = await ctx.db
+      .query("listItems")
+      .withIndex("by_list_position", (q) => q.eq("listId", args.listId))
+      .order("desc")
+      .take(1);
+
+    const nextPosition = existing[0] ? existing[0].position + 1 : 1;
+
+    return await ctx.db.insert("listItems", {
+      listId: args.listId,
+      showId: args.showId,
+      position: nextPosition,
+      addedAt: Date.now(),
+    });
+  },
+});
+```
+
+### Toggle Mutation
+
+For convenience, a toggle mutation handles add/remove in one call:
+
+```typescript
+export const toggle = mutation({
+  args: { listId: v.id("lists"), showId: v.id("shows") },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("listItems")
+      .withIndex("by_list_show", (q) =>
+        q.eq("listId", args.listId).eq("showId", args.showId)
+      )
+      .unique();
+
+    if (existing) {
+      await ctx.db.delete(existing._id);
+      return { added: false };
+    }
+
+    const lastItem = await ctx.db
+      .query("listItems")
+      .withIndex("by_list_position", (q) => q.eq("listId", args.listId))
+      .order("desc")
+      .take(1);
+
+    const nextPosition = lastItem[0] ? lastItem[0].position + 1 : 1;
+    
+    await ctx.db.insert("listItems", {
+      listId: args.listId,
+      showId: args.showId,
+      position: nextPosition,
+      addedAt: Date.now(),
+    });
+    
+    return { added: true };
+  },
+});
+```
+
+## Reordering Lists
+
+Drag-and-drop reordering uses a position-based system:
+
+```typescript
+export const reorder = mutation({
+  args: { listId: v.id("lists"), orderedItemIds: v.array(v.id("listItems")) },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await rateLimit(ctx, `list-reorder:${user._id}`, 60, 60_000);
+    
+    const list = await ctx.db.get(args.listId);
+    if (!list || list.ownerId !== user._id) {
+      throw new Error("Not allowed");
+    }
+
+    // Update positions based on array order
+    await Promise.all(
+      args.orderedItemIds.map((id, index) =>
+        ctx.db.patch(id, { position: index + 1 })
+      )
+    );
+  },
+});
+```
+
+### UI Implementation
+
+The list detail screen uses `react-native-reanimated` and `react-native-gesture-handler` for drag-and-drop:
+
+```typescript
+// From app/list/[id].tsx (conceptual)
+const handleDragEnd = async (fromIndex: number, toIndex: number) => {
+  const reordered = [...items];
+  const [movedItem] = reordered.splice(fromIndex, 1);
+  reordered.splice(toIndex, 0, movedItem);
+
+  // Optimistic UI update
+  setItems(reordered);
+
+  // Persist to backend
+  await reorderMutation({
+    listId,
+    orderedItemIds: reordered.map((item) => item._id),
+  });
+};
+```
+
+<Info>
+Reordering is rate-limited to 60 operations per minute to prevent abuse.
+</Info>
+
+## Querying List Items
+
+List items are queried with full show hydration:
+
+```typescript
+export const listDetailed = query({
+  args: { listId: v.id("lists") },
+  handler: async (ctx, args) => {
+    const list = await ctx.db.get(args.listId);
+    if (!list) return [];
+    
+    // Check visibility
+    if (!list.isPublic) {
+      const user = await getCurrentUserOrThrow(ctx);
+      if (list.ownerId !== user._id) {
+        throw new Error("Not allowed");
+      }
+    }
+
+    // Fetch items ordered by position
+    const items = await ctx.db
+      .query("listItems")
+      .withIndex("by_list_position", (q) => q.eq("listId", args.listId))
+      .order("asc")
+      .collect();
+
+    // Hydrate with show data
+    const shows = await Promise.all(items.map((item) => ctx.db.get(item.showId)));
+    
+    return items.map((item, index) => ({
+      item,
+      show: shows[index] ?? null,
+    }));
+  },
+});
+```
+
+## Deleting Lists
+
+```typescript
+export const deleteList = mutation({
+  args: { listId: v.id("lists") },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    const list = await ctx.db.get(args.listId);
+    
+    if (!list || list.ownerId !== user._id) {
+      throw new Error("Not allowed");
+    }
+
+    // Delete all list items
+    const items = await ctx.db
+      .query("listItems")
+      .withIndex("by_list_position", (q) => q.eq("listId", args.listId))
+      .collect();
+    
+    await Promise.all(items.map((item) => ctx.db.delete(item._id)));
+
+    // Delete list
+    await ctx.db.delete(args.listId);
+
+    // Update user count
+    await ctx.db.patch(user._id, {
+      countsLists: Math.max(0, (user.countsLists ?? 0) - 1),
+    });
+  },
+});
+```
+
+<Warning>
+Deleting a list also deletes all associated list items. This operation cannot be undone.
+</Warning>
+
+## List Membership Check
+
+On show detail pages, check which lists contain a show:
+
+```typescript
+export const getShowMembership = query({
+  args: { showId: v.id("shows") },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    
+    const lists = await ctx.db
+      .query("lists")
+      .withIndex("by_owner_updatedAt", (q) => q.eq("ownerId", user._id))
+      .collect();
+
+    const memberOf: string[] = [];
+    
+    await Promise.all(
+      lists.map(async (list) => {
+        const item = await ctx.db
+          .query("listItems")
+          .withIndex("by_list_show", (q) =>
+            q.eq("listId", list._id).eq("showId", args.showId)
+          )
+          .unique();
+        
+        if (item) memberOf.push(list._id);
+      })
+    );
+
+    return memberOf;
+  },
+});
+```
+
+## Public List Discovery
+
+Public lists appear on user profiles and can be discovered via taste matching:
+
+```typescript
+// From convex/lists.ts
+export const listPublicForUser = query({
+  args: { userId: v.id("users"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("lists")
+      .withIndex("by_owner_updatedAt", (q) => q.eq("ownerId", args.userId))
+      .filter((q) => q.eq(q.field("isPublic"), true))
+      .order("desc")
+      .paginate(args.paginationOpts);
+    
+    return page;
+  },
+});
+```
+
+## UI Components
+
+<CardGroup cols={2}>
+  <Card title="List Detail Screen" icon="list">
+    `/app/list/[id].tsx` - Full list view with drag-and-drop reordering
+  </Card>
+  <Card title="My Lists Screen" icon="folder">
+    `/app/me/lists.tsx` - User's lists grid
+  </Card>
+  <Card title="List Row" icon="rectangle-list">
+    `/components/ListRow.tsx` - Compact list preview with cover image
+  </Card>
+  <Card title="Add to List Modal" icon="plus-circle">
+    Show detail page - Modal with checkboxes for each list
+  </Card>
+</CardGroup>
+
+## Schema
+
+```typescript
+// lists table
+{
+  ownerId: Id<"users">,
+  title: string,
+  description?: string,
+  isPublic: boolean,
+  coverStorageId?: Id<"_storage">,
+  createdAt: number,
+  updatedAt: number,
+}
+
+// listItems table
+{
+  listId: Id<"lists">,
+  showId: Id<"shows">,
+  position: number,
+  addedAt: number,
+}
+```
+
+## Example: Creating and Populating a List
+
+```typescript
+// 1. Create list
+const listId = await createList({
+  title: "Comfort Comedies",
+  description: "Shows to watch when I need a laugh",
+  isPublic: true,
+});
+
+// 2. Add shows
+await addListItem({ listId, showId: "show-id-1" }); // Position 1
+await addListItem({ listId, showId: "show-id-2" }); // Position 2
+await addListItem({ listId, showId: "show-id-3" }); // Position 3
+
+// 3. Reorder
+await reorderList({
+  listId,
+  orderedItemIds: ["item-id-3", "item-id-1", "item-id-2"],
+});
+
+// 4. Upload cover image
+const coverStorageId = await uploadImage(...);
+await updateList({ listId, coverStorageId });
+```
+
+<Tip>
+Public lists can be liked, commented on, and shared. They also appear in taste-based discovery when users have similar viewing patterns.
+</Tip>

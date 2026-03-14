@@ -1,0 +1,301 @@
+---
+title: "Reports"
+description: "Content moderation system for user-generated content"
+---
+
+## Overview
+
+The reporting system allows users to flag inappropriate content for review by administrators. Reports can be created for reviews, watch logs, and lists. Admins can then review reports and take action to either dismiss them or delete the offending content.
+
+## Data Model
+
+```typescript
+{
+  _id: Id<"reports">,
+  reporterId: Id<"users">,
+  targetType: "review" | "log" | "list",
+  targetId: string,
+  reason?: string,
+  createdAt: number,
+  status: "open" | "resolved",
+  resolvedAt?: number,
+  resolvedBy?: Id<"users">,
+  action?: "dismiss" | "delete"
+}
+```
+
+## Creating Reports
+
+### Report Content
+
+Users can report inappropriate content by specifying the content type, ID, and an optional reason.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const createReport = useMutation(api.reports.create);
+
+const reportId = await createReport({
+  targetType: "review",
+  targetId: reviewId,
+  reason: "This review contains spoilers without proper warnings",
+});
+```
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'" required>
+  The type of content being reported
+</ParamField>
+
+<ParamField path="targetId" type="string" required>
+  The ID of the content being reported (as a string)
+</ParamField>
+
+<ParamField path="reason" type="string">
+  Optional explanation for the report (max 1000 characters)
+</ParamField>
+
+<ResponseField name="reportId" type="Id<'reports'>">
+  The ID of the newly created report
+</ResponseField>
+
+<Warning>
+  Users are rate-limited to 5 reports per minute to prevent abuse of the reporting system.
+</Warning>
+
+## Admin Operations
+
+All admin operations require the user to have admin privileges (`isAdmin: true`).
+
+### List Open Reports
+
+Retrieve all unresolved reports for admin review.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { usePaginatedQuery } from "convex/react";
+
+const { results, status, loadMore } = usePaginatedQuery(
+  api.reports.listOpen,
+  {},
+  { initialNumItems: 20 }
+);
+
+return (
+  <div>
+    {results.map((report) => (
+      <div key={report._id}>
+        <p>Type: {report.targetType}</p>
+        <p>Reason: {report.reason}</p>
+        <p>Reported: {new Date(report.createdAt).toLocaleDateString()}</p>
+      </div>
+    ))}
+  </div>
+);
+```
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Pagination options for the query
+</ParamField>
+
+<ResponseField name="page" type="PaginationResult<Report>">
+  Paginated reports with status "open", ordered by creation date (newest first)
+</ResponseField>
+
+### Resolve a Report
+
+Take action on a report by either dismissing it or deleting the reported content.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const resolveReport = useMutation(api.reports.resolve);
+
+// Dismiss a false report
+await resolveReport({
+  reportId,
+  action: "dismiss",
+});
+
+// Delete violating content
+await resolveReport({
+  reportId,
+  action: "delete",
+});
+```
+
+<ParamField path="reportId" type="Id<'reports'>" required>
+  The ID of the report to resolve
+</ParamField>
+
+<ParamField path="action" type="'dismiss' | 'delete'" required>
+  The action to take on the report
+</ParamField>
+
+## Report Actions
+
+### Dismiss Action
+
+When a report is dismissed:
+- The report status is changed to "resolved"
+- The `resolvedAt` timestamp is set
+- The `resolvedBy` field is set to the admin's user ID
+- The reported content remains intact
+
+### Delete Action
+
+When a report is resolved with delete action, the system performs comprehensive cleanup:
+
+#### For Reviews
+1. Deletes the review
+2. Decrements the author's review count
+3. Removes associated feed items
+4. Deletes all likes on the review
+5. Deletes all comments on the review
+
+#### For Watch Logs
+1. Deletes the watch log
+2. Decrements the author's log count
+3. Removes associated feed items
+4. Deletes all likes on the log
+5. Deletes all comments on the log
+
+#### For Lists
+1. Deletes all list items
+2. Deletes the list itself
+3. Decrements the owner's list count
+4. Deletes all likes on the list
+5. Deletes all comments on the list
+
+<Warning>
+  The delete action is permanent and cannot be undone. All associated data (likes, comments, feed items) will be permanently removed.
+</Warning>
+
+## Example: Admin Moderation Dashboard
+
+Here's a complete example of an admin moderation interface:
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { usePaginatedQuery, useMutation } from "convex/react";
+import type { Id } from "@/convex/_generated/dataModel";
+
+function ModerationDashboard() {
+  const { results: reports, status, loadMore } = usePaginatedQuery(
+    api.reports.listOpen,
+    {},
+    { initialNumItems: 10 }
+  );
+  const resolveReport = useMutation(api.reports.resolve);
+
+  const handleDismiss = async (reportId: Id<"reports">) => {
+    await resolveReport({
+      reportId,
+      action: "dismiss",
+    });
+  };
+
+  const handleDelete = async (reportId: Id<"reports">) => {
+    if (confirm("Are you sure? This will permanently delete the content.")) {
+      await resolveReport({
+        reportId,
+        action: "delete",
+      });
+    }
+  };
+
+  return (
+    <div className="moderation-dashboard">
+      <h1>Open Reports ({reports?.length ?? 0})</h1>
+      
+      {reports?.map((report) => (
+        <div key={report._id} className="report-card">
+          <div className="report-header">
+            <span className="report-type">{report.targetType}</span>
+            <span className="report-date">
+              {new Date(report.createdAt).toLocaleDateString()}
+            </span>
+          </div>
+          
+          <div className="report-content">
+            <p><strong>Target ID:</strong> {report.targetId}</p>
+            {report.reason && (
+              <p><strong>Reason:</strong> {report.reason}</p>
+            )}
+            <p><strong>Reported by:</strong> {report.reporterId}</p>
+          </div>
+          
+          <div className="report-actions">
+            <button 
+              onClick={() => handleDismiss(report._id)}
+              className="btn-dismiss"
+            >
+              Dismiss
+            </button>
+            <button 
+              onClick={() => handleDelete(report._id)}
+              className="btn-delete"
+            >
+              Delete Content
+            </button>
+          </div>
+        </div>
+      ))}
+      
+      {status === "CanLoadMore" && (
+        <button onClick={() => loadMore(10)}>Load More Reports</button>
+      )}
+    </div>
+  );
+}
+```
+
+## Rate Limits
+
+- **Creating reports**: 5 reports per minute per user
+
+<Warning>
+  This rate limit is intentionally strict to prevent spam and false reporting. Legitimate use cases should rarely hit this limit.
+</Warning>
+
+## Best Practices
+
+### For Users
+
+1. **Provide clear reasons**: When reporting content, include a specific reason to help moderators understand the issue
+2. **Don't spam reports**: Only report content that genuinely violates community guidelines
+3. **One report is enough**: Don't submit multiple reports for the same content
+
+### For Administrators
+
+1. **Review thoroughly**: Check the reported content before taking action
+2. **Document decisions**: Consider keeping notes on why reports were dismissed or content was deleted
+3. **Be consistent**: Apply community guidelines consistently across all reports
+4. **Act quickly**: Address reports in a timely manner to maintain community trust
+
+<Warning>
+  Admins should carefully review reported content before deleting it. The delete action removes all associated data and cannot be undone.
+</Warning>
+
+## Security
+
+- Only authenticated users can create reports
+- Only users with `isAdmin: true` can view and resolve reports
+- Reports automatically track which admin resolved them via `resolvedBy`
+- All report actions are timestamped for audit purposes
+
+## Database Indexes
+
+The system uses the following index for efficient queries:
+
+- `by_reporter_createdAt`: Track reports by reporter for abuse detection
+
+## Related Systems
+
+When content is deleted through the reporting system, the following related data is also cleaned up:
+
+- **Likes**: All likes on the content (see [Likes & Comments](/backend/likes-comments))
+- **Comments**: All comments on the content (see [Likes & Comments](/backend/likes-comments))
+- **Feed Items**: Any feed entries for the content (reviews and logs only)
+- **User Counts**: Author's content counts are decremented appropriately

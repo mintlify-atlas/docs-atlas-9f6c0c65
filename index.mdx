@@ -1,97 +1,88 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Plotlist Documentation"
+description: "A TV-first social tracking and discovery app built with Expo, React Native, and Convex"
 ---
 
-## Setting up
+<div className="hero-section" style={{ textAlign: 'center', padding: '3rem 0' }}>
+  <h1 style={{ fontSize: '48px', fontWeight: '700', marginBottom: '1.5rem', color: '#E6E6E6' }}>
+    Welcome to Plotlist
+  </h1>
+  <p style={{ fontSize: '20px', color: '#E6E6E6', maxWidth: '800px', margin: '0 auto 2rem' }}>
+    A TV-first social companion for tracking what you watch, discovering new shows, and connecting with friends who share your taste.
+  </p>
+</div>
 
-Get your documentation site up and running in minutes.
+## Get Started
 
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
+Jump right in and start building with Plotlist.
 
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Introduction" icon="book-open" href="/introduction">
+    Learn about Plotlist's architecture and core concepts
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get your development environment up and running
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Installation" icon="download" href="/installation">
+    Set up Plotlist for local development
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Backend Reference" icon="code" href="/backend/auth">
+    Explore the Convex backend API
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Core Features
 
-Everything you need to create world-class documentation.
+Plotlist combines personal tracking, social discovery, and AI-powered recommendations.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="Show Tracking" icon="tv" href="/features/tracking">
+    Track shows across watchlist, watching, completed, and dropped states
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Social Features" icon="users" href="/features/social">
+    Follow friends and see what they're watching
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Discovery" icon="compass" href="/features/discovery">
+    Find new shows with AI-powered recommendations
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="Release Calendar" icon="calendar" href="/features/calendar">
+    Never miss an episode with the release calendar
   </Card>
-</Columns>
+  <Card title="Lists" icon="list" href="/features/lists">
+    Curate and share custom show lists
+  </Card>
+  <Card title="Reviews & Ratings" icon="star" href="/backend/reviews">
+    Rate and review shows and episodes
+  </Card>
+</CardGroup>
 
-## Need inspiration?
+## Technology Stack
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
+<CardGroup cols={2}>
+  <Card title="React Native + Expo" icon="mobile">
+    Cross-platform mobile app with Expo Router and NativeWind
+  </Card>
+  <Card title="Convex Backend" icon="database">
+    Real-time database, auth, and serverless functions
+  </Card>
+  <Card title="TMDB Integration" icon="film">
+    Rich show metadata from The Movie Database
+  </Card>
+  <Card title="AI Recommendations" icon="sparkles">
+    Gemini embeddings for personalized taste matching
+  </Card>
+</CardGroup>
+
+## Architecture Overview
+
+Plotlist is built as a modern, full-stack mobile application:
+
+- **Client**: Expo + React Native with Expo Router for navigation, NativeWind for styling, and React Native Reanimated for animations
+- **Backend**: Convex for real-time queries, mutations, actions, and scheduled jobs
+- **Authentication**: Phone-based OTP verification via Convex Auth and Twilio Verify
+- **Data**: TMDB for show metadata, Gemini for embeddings and recommendations
+- **Social**: Privacy-preserving contact sync with hashed phone numbers
+
+<Card title="Learn More About Architecture" icon="diagram-project" href="/architecture/overview">
+  Dive deep into how Plotlist is architected
 </Card>

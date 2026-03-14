@@ -1,0 +1,366 @@
+---
+title: "Likes & Comments"
+description: "Social engagement features for reviews, logs, and lists"
+---
+
+## Overview
+
+The likes and comments system enables social engagement on user-generated content. Users can like and comment on reviews, watch logs, and lists using a polymorphic target system.
+
+## Target Types
+
+Both likes and comments use a polymorphic reference system to support multiple content types:
+
+```typescript
+type TargetType = "review" | "log" | "list";
+```
+
+- **review**: User reviews of TV shows
+- **log**: Watch log entries
+- **list**: User-curated show lists
+
+## Data Models
+
+### Like
+
+```typescript
+{
+  _id: Id<"likes">,
+  userId: Id<"users">,
+  targetType: "review" | "log" | "list",
+  targetId: string,
+  createdAt: number
+}
+```
+
+### Comment
+
+```typescript
+{
+  _id: Id<"comments">,
+  authorId: Id<"users">,
+  targetType: "review" | "log" | "list",
+  targetId: string,
+  text: string,
+  createdAt: number
+}
+```
+
+## Likes
+
+### Toggle a Like
+
+Add or remove a like on any supported content type. This is the primary way users interact with likes.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const toggleLike = useMutation(api.likes.toggle);
+
+const result = await toggleLike({
+  targetType: "review",
+  targetId: reviewId,
+});
+
+if (result.liked) {
+  console.log("You liked this review");
+} else {
+  console.log("You unliked this review");
+}
+```
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'" required>
+  The type of content being liked
+</ParamField>
+
+<ParamField path="targetId" type="string" required>
+  The ID of the content being liked (as a string)
+</ParamField>
+
+<ResponseField name="liked" type="boolean">
+  `true` if the like was added, `false` if it was removed
+</ResponseField>
+
+### Get Likes for Content
+
+Retrieve all likes for a specific piece of content.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery } from "convex/react";
+
+const likes = useQuery(api.likes.listForTarget, {
+  targetType: "review",
+  targetId: reviewId,
+  limit: 50, // Optional, defaults to 50, max 100
+});
+
+console.log(`${likes?.length} people liked this review`);
+```
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'" required>
+  The type of content
+</ParamField>
+
+<ParamField path="targetId" type="string" required>
+  The ID of the content
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Maximum number of likes to return (default: 50, max: 100)
+</ParamField>
+
+<ResponseField name="likes" type="Like[]">
+  Array of like objects, ordered by creation date (newest first)
+</ResponseField>
+
+### Check if User Liked Content
+
+Check whether the current user has liked a specific piece of content.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery } from "convex/react";
+
+const userLike = useQuery(api.likes.getForUserTarget, {
+  targetType: "review",
+  targetId: reviewId,
+});
+
+const hasLiked = userLike !== null;
+```
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'" required>
+  The type of content
+</ParamField>
+
+<ParamField path="targetId" type="string" required>
+  The ID of the content
+</ParamField>
+
+<ResponseField name="like" type="Like | null">
+  The user's like if it exists, or `null` if they haven't liked it
+</ResponseField>
+
+## Comments
+
+### Add a Comment
+
+Create a new comment on a review, log, or list.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const addComment = useMutation(api.comments.add);
+
+const commentId = await addComment({
+  targetType: "review",
+  targetId: reviewId,
+  text: "Great review! I completely agree with your take on this show.",
+});
+```
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'" required>
+  The type of content being commented on
+</ParamField>
+
+<ParamField path="targetId" type="string" required>
+  The ID of the content being commented on
+</ParamField>
+
+<ParamField path="text" type="string" required>
+  The comment text (max 1000 characters)
+</ParamField>
+
+<ResponseField name="commentId" type="Id<'comments'>">
+  The ID of the newly created comment
+</ResponseField>
+
+<Warning>
+  Comment text is automatically truncated to 1000 characters to prevent abuse.
+</Warning>
+
+### Delete a Comment
+
+Delete a comment. Only the comment author can delete their own comments.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const deleteComment = useMutation(api.comments.deleteComment);
+
+await deleteComment({ commentId });
+```
+
+<ParamField path="commentId" type="Id<'comments'>" required>
+  The ID of the comment to delete
+</ParamField>
+
+### Get Comments for Content
+
+Retrieve comments for a specific piece of content with pagination.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { usePaginatedQuery } from "convex/react";
+
+const { results, status, loadMore } = usePaginatedQuery(
+  api.comments.listForTarget,
+  {
+    targetType: "review",
+    targetId: reviewId,
+  },
+  { initialNumItems: 20 }
+);
+
+return (
+  <div>
+    {results.map((comment) => (
+      <div key={comment._id}>
+        <p>{comment.text}</p>
+        <small>By {comment.authorId}</small>
+      </div>
+    ))}
+    {status === "CanLoadMore" && (
+      <button onClick={() => loadMore(10)}>Load More</button>
+    )}
+  </div>
+);
+```
+
+<ParamField path="targetType" type="'review' | 'log' | 'list'" required>
+  The type of content
+</ParamField>
+
+<ParamField path="targetId" type="string" required>
+  The ID of the content
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Pagination options for the query
+</ParamField>
+
+<ResponseField name="page" type="PaginationResult<Comment>">
+  Paginated comments, ordered by creation date (newest first)
+</ResponseField>
+
+## Example: Complete Engagement UI
+
+Here's a complete example showing how to build an engagement UI with likes and comments:
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery, useMutation, usePaginatedQuery } from "convex/react";
+import { useState } from "react";
+
+function ReviewEngagement({ reviewId }: { reviewId: string }) {
+  const [commentText, setCommentText] = useState("");
+  
+  // Likes
+  const userLike = useQuery(api.likes.getForUserTarget, {
+    targetType: "review",
+    targetId: reviewId,
+  });
+  const likes = useQuery(api.likes.listForTarget, {
+    targetType: "review",
+    targetId: reviewId,
+  });
+  const toggleLike = useMutation(api.likes.toggle);
+  
+  // Comments
+  const { results: comments, loadMore } = usePaginatedQuery(
+    api.comments.listForTarget,
+    { targetType: "review", targetId: reviewId },
+    { initialNumItems: 10 }
+  );
+  const addComment = useMutation(api.comments.add);
+  const deleteComment = useMutation(api.comments.deleteComment);
+  
+  const handleLike = async () => {
+    await toggleLike({ targetType: "review", targetId: reviewId });
+  };
+  
+  const handleAddComment = async () => {
+    if (!commentText.trim()) return;
+    await addComment({
+      targetType: "review",
+      targetId: reviewId,
+      text: commentText,
+    });
+    setCommentText("");
+  };
+  
+  return (
+    <div>
+      {/* Like button */}
+      <button onClick={handleLike}>
+        {userLike ? "Unlike" : "Like"} ({likes?.length ?? 0})
+      </button>
+      
+      {/* Comment form */}
+      <div>
+        <textarea
+          value={commentText}
+          onChange={(e) => setCommentText(e.target.value)}
+          maxLength={1000}
+          placeholder="Add a comment..."
+        />
+        <button onClick={handleAddComment}>Post Comment</button>
+      </div>
+      
+      {/* Comments list */}
+      <div>
+        {comments?.map((comment) => (
+          <div key={comment._id}>
+            <p>{comment.text}</p>
+            <button onClick={() => deleteComment({ commentId: comment._id })}>
+              Delete
+            </button>
+          </div>
+        ))}
+        <button onClick={() => loadMore(10)}>Load More Comments</button>
+      </div>
+    </div>
+  );
+}
+```
+
+## Rate Limits
+
+- **Likes**: 60 toggles per minute per user
+- **Comments**: 10 comments per minute per user
+
+<Warning>
+  Rate limits help prevent spam and abuse. Exceeding these limits will result in temporary rejection of requests.
+</Warning>
+
+## Polymorphic References
+
+The `targetType` and `targetId` pattern allows the same like and comment system to work across different content types:
+
+```typescript
+// Like a review
+await toggleLike({ targetType: "review", targetId: reviewId });
+
+// Like a watch log
+await toggleLike({ targetType: "log", targetId: logId });
+
+// Like a list
+await toggleLike({ targetType: "list", targetId: listId });
+```
+
+<Warning>
+  The `targetId` is stored as a string to support this polymorphic pattern. Make sure to convert IDs to strings when passing them to these functions.
+</Warning>
+
+## Database Indexes
+
+The system uses the following indexes for efficient queries:
+
+- `by_user_target`: Find a specific user's like on specific content
+- `by_target_createdAt`: List all likes/comments for content
+- `by_user_createdAt`: List all of a user's likes
+- `by_author_createdAt`: List all of a user's comments

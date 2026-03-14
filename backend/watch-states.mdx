@@ -1,0 +1,354 @@
+---
+title: "Watch States"
+description: "Track user watch status for shows (watchlist, watching, completed, dropped)"
+---
+
+## Overview
+
+Watch states represent a user's relationship with a show. Each user can have one watch state per show, indicating whether they plan to watch it, are currently watching, have completed it, or have dropped it.
+
+## Data Model
+
+The `watchStates` table stores user watch states:
+
+```typescript
+{
+  userId: Id<"users">;           // User who owns this state
+  showId: Id<"shows">;           // The show being tracked
+  status: "watchlist" | "watching" | "completed" | "dropped";
+  updatedAt: number;             // Last status update timestamp
+}
+```
+
+**Indexes:**
+- `by_user_updatedAt`: `[userId, updatedAt]` - Query user's states by recency
+- `by_user_show`: `[userId, showId]` - Look up specific user-show state
+
+**Constraints:**
+- One watch state per user-show pair
+- Status transitions update user counters automatically
+
+## Watch Status Types
+
+<ParamField path="watchlist" type="status">
+  User plans to watch this show in the future
+</ParamField>
+
+<ParamField path="watching" type="status">
+  User is currently watching this show
+</ParamField>
+
+<ParamField path="completed" type="status">
+  User has finished watching this show
+</ParamField>
+
+<ParamField path="dropped" type="status">
+  User started but abandoned this show
+</ParamField>
+
+## Mutations
+
+### setStatus
+
+Set or update a user's watch status for a show.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+
+const stateId = await ctx.mutation(api.watchStates.setStatus, {
+  showId: "jd7...",
+  status: "watching"
+});
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show to update status for
+</ParamField>
+
+<ParamField path="status" type="'watchlist' | 'watching' | 'completed' | 'dropped'" required>
+  The new watch status
+</ParamField>
+
+<ResponseField name="stateId" type="Id<'watchStates'>">
+  The ID of the created or updated watch state
+</ResponseField>
+
+**Side Effects:**
+- Updates user counter fields (`countsWatchlist`, `countsWatching`, etc.)
+- Increments `countsTotalShows` if this is the first state for this show
+- Decrements old status counter and increments new status counter on status change
+- Triggers user taste profile invalidation for recommendation updates
+
+### removeStatus
+
+Remove a user's watch status for a show entirely.
+
+```typescript
+await ctx.mutation(api.watchStates.removeStatus, {
+  showId: "jd7..."
+});
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show to remove status for
+</ParamField>
+
+**Side Effects:**
+- Decrements appropriate status counter
+- Decrements `countsTotalShows`
+- Triggers user taste profile invalidation
+
+## Queries
+
+### listForUser
+
+List watch states for the current authenticated user.
+
+```typescript
+const states = await ctx.query(api.watchStates.listForUser, {
+  status: "watching",
+  limit: 50
+});
+```
+
+<ParamField path="status" type="'watchlist' | 'watching' | 'completed' | 'dropped'">
+  Filter by specific status (optional - returns all if omitted)
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Maximum results to return (default: 50, max: 100)
+</ParamField>
+
+<ResponseField name="states" type="Doc<'watchStates'>[]">
+  Array of watch state documents, ordered by most recently updated first
+</ResponseField>
+
+### listForUserDetailed
+
+List watch states with full show information and support for sorting.
+
+```typescript
+const page = await ctx.query(api.watchStates.listForUserDetailed, {
+  status: "watchlist",
+  paginationOpts: { numItems: 20, cursor: null },
+  sortBy: "title"
+});
+```
+
+<ParamField path="status" type="'watchlist' | 'watching' | 'completed' | 'dropped'">
+  Filter by specific status (optional)
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Convex pagination options with `numItems` and `cursor`
+</ParamField>
+
+<ParamField path="sortBy" type="'date' | 'title' | 'year'">
+  Sort order (default: "date")
+  - `date` - Most recently updated first
+  - `title` - Alphabetical by title
+  - `year` - Newest shows first
+</ParamField>
+
+<ResponseField name="page" type="PaginationResult">
+  Paginated results with:
+  - `page` - Array of `{ state, show }` objects
+  - `isDone` - Whether this is the last page
+  - `continueCursor` - Cursor for next page
+</ResponseField>
+
+### listPublicWatchlistDetailed
+
+View another user's watchlist (respects privacy settings).
+
+```typescript
+const page = await ctx.query(api.watchStates.listPublicWatchlistDetailed, {
+  userId: "jd7...",
+  paginationOpts: { numItems: 20, cursor: null },
+  sortBy: "date"
+});
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The user whose watchlist to view
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Convex pagination options
+</ParamField>
+
+<ParamField path="sortBy" type="'date' | 'title' | 'year'">
+  Sort order (default: "date")
+</ParamField>
+
+<ResponseField name="page" type="PaginationResult">
+  Paginated watchlist items with show details
+</ResponseField>
+
+**Authorization:**
+- Checks profile visibility settings for the target user
+- Throws "Not allowed" error if watchlist is private and viewer doesn't have access
+- Follows privacy rules: public, followers only, or mutual follows
+
+### getForShow
+
+Get the current user's watch state for a specific show.
+
+```typescript
+const state = await ctx.query(api.watchStates.getForShow, {
+  showId: "jd7..."
+});
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show to check status for
+</ParamField>
+
+<ResponseField name="state" type="Doc<'watchStates'> | null">
+  The user's watch state for this show, or null if not tracking
+</ResponseField>
+
+### getCounts
+
+Get the current user's watch state statistics.
+
+```typescript
+const counts = await ctx.query(api.watchStates.getCounts, {});
+// {
+//   watchlist: 42,
+//   watching: 8,
+//   completed: 156,
+//   dropped: 3,
+//   total: 209
+// }
+```
+
+<ResponseField name="counts" type="object">
+  Object containing:
+  - `watchlist` - Number of shows in watchlist
+  - `watching` - Number of shows currently watching
+  - `completed` - Number of completed shows
+  - `dropped` - Number of dropped shows
+  - `total` - Total unique shows tracked
+</ResponseField>
+
+## User Counter Fields
+
+Watch states automatically maintain denormalized counters on the user document:
+
+```typescript
+{
+  countsWatchlist: number;       // Shows in watchlist
+  countsWatching: number;        // Shows currently watching
+  countsCompleted: number;       // Shows completed
+  countsDropped: number;         // Shows dropped
+  countsTotalShows: number;      // Total unique shows
+}
+```
+
+These counters are automatically updated when:
+- Adding a new watch state
+- Changing status from one type to another
+- Removing a watch state
+
+## Watch States vs Watch Logs
+
+**Watch States** represent current status:
+- One per user-show pair
+- Mutable (can change from "watching" to "completed")
+- Used for user's library organization
+- Displayed on profile pages
+
+**Watch Logs** are historical records:
+- Many per user-show pair (timeline of activity)
+- Immutable once created
+- Can include specific episodes and notes
+- Used for activity feeds and viewing history
+- See [Tracking Features](/features/tracking) for details on watch logs
+
+## Example Usage
+
+### Adding a Show to Watchlist
+
+```typescript
+// User clicks "Add to Watchlist" button
+const stateId = await ctx.mutation(api.watchStates.setStatus, {
+  showId: show._id,
+  status: "watchlist"
+});
+```
+
+### Starting to Watch a Show
+
+```typescript
+// User starts watching (update from watchlist to watching)
+const stateId = await ctx.mutation(api.watchStates.setStatus, {
+  showId: show._id,
+  status: "watching"
+});
+```
+
+### Viewing User's Library
+
+```typescript
+// Display currently watching shows
+const watching = await ctx.query(api.watchStates.listForUserDetailed, {
+  status: "watching",
+  paginationOpts: { numItems: 20, cursor: null },
+  sortBy: "date"
+});
+
+for (const { state, show } of watching.page) {
+  console.log(`${show?.title} - last updated ${new Date(state.updatedAt)}`);
+}
+```
+
+### Profile Statistics
+
+```typescript
+// Show user's watch statistics on profile
+const counts = await ctx.query(api.watchStates.getCounts, {});
+
+console.log(`Total shows: ${counts.total}`);
+console.log(`Completed: ${counts.completed}`);
+console.log(`Currently watching: ${counts.watching}`);
+```
+
+### Checking Show Status
+
+```typescript
+// Check if user is tracking this show
+const state = await ctx.query(api.watchStates.getForShow, {
+  showId: show._id
+});
+
+if (state) {
+  console.log(`Status: ${state.status}`);
+} else {
+  console.log("Not tracking this show");
+}
+```
+
+## Relationship with Episode Progress
+
+Watch states can be automatically updated based on episode progress:
+
+- When a user marks all available episodes as watched, the state can transition to "completed"
+- When a user marks an episode of a completed show as unwatched, it can transition back to "watching"
+- See [Episode Progress](/backend/episode-progress) for automatic status transitions
+
+## Integration with Recommendations
+
+Changing watch states triggers taste profile invalidation:
+
+```typescript
+// After status change
+await ctx.scheduler.runAfter(0, internal.embeddings.clearUserTasteArtifacts, {
+  userId: user._id
+});
+```
+
+This ensures that:
+- Recommendations are regenerated with the latest watch data
+- User's taste profile reflects current preferences
+- Similar user matching is updated

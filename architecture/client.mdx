@@ -1,0 +1,518 @@
+---
+title: Client Architecture
+description: Expo + React Native mobile client architecture, navigation, and state management
+---
+
+The Plotlist client is a cross-platform mobile application built with Expo and React Native. It uses modern patterns for navigation, styling, and state management.
+
+## Technology Stack
+
+### Core Framework
+
+<CardGroup cols={2}>
+  <Card title="Expo SDK 54" icon="mobile-screen">
+    Managed workflow with EAS Build and Updates
+  </Card>
+  
+  <Card title="React Native 0.81" icon="react">
+    Cross-platform native rendering
+  </Card>
+  
+  <Card title="React 19.1" icon="atom">
+    Latest React features and concurrent rendering
+  </Card>
+  
+  <Card title="TypeScript 5.9" icon="code">
+    End-to-end type safety
+  </Card>
+</CardGroup>
+
+### Key Dependencies
+
+```json package.json
+{
+  "dependencies": {
+    "expo": "~54.0.33",
+    "expo-router": "~6.0.23",
+    "react-native": "0.81.5",
+    "nativewind": "^4.2.1",
+    "convex": "^1.31.7",
+    "@convex-dev/auth": "^0.0.90",
+    "@shopify/flash-list": "2.0.2",
+    "react-native-reanimated": "~4.1.1",
+    "react-native-gesture-handler": "~2.28.0",
+    "expo-image": "~3.0.11"
+  }
+}
+```
+
+## Navigation and Routing
+
+### Expo Router
+
+Plotlist uses Expo Router for file-based navigation with automatic deep linking and type-safe routing.
+
+#### Directory Structure
+
+```text
+app/
+├── _layout.tsx                 # Root layout with Convex provider
+├── index.tsx                   # Root redirect
+│
+├── (auth)/                     # Authentication flow
+│   ├── _layout.tsx             # Auth layout
+│   └── sign-in.tsx             # Phone sign-in screen
+│
+├── (onboarding)/               # Onboarding flow
+│   ├── _layout.tsx             # Onboarding layout
+│   ├── index.tsx               # Welcome screen
+│   ├── profile.tsx             # Profile setup
+│   ├── follow.tsx              # Account discovery
+│   └── shows.tsx               # Favorite shows selection
+│
+├── (tabs)/                     # Main tab navigation
+│   ├── _layout.tsx             # Tab bar configuration
+│   ├── home.tsx                # Personalized feed
+│   ├── search.tsx              # Search and discovery
+│   ├── log.tsx                 # Activity log
+│   └── profile.tsx             # User profile
+│
+├── show/[id].tsx               # Show detail page
+├── profile/[id].tsx            # User profile page
+├── review/[id].tsx             # Review detail page
+├── list/[id].tsx               # List detail page
+├── calendar.tsx                # Release calendar
+├── settings/                   # Settings screens
+└── admin/                      # Admin tools
+```
+
+#### Root Layout
+
+```tsx app/_layout.tsx
+import { ConvexProvider, ConvexReactClient } from "convex/react";
+import { ConvexAuthProvider } from "@convex-dev/auth/react";
+import { Stack } from "expo-router";
+import { convex } from "@/lib/convex";
+
+export default function RootLayout() {
+  return (
+    <ConvexProvider client={convex}>
+      <ConvexAuthProvider>
+        <Stack>
+          {/* Navigation routes defined by file structure */}
+        </Stack>
+      </ConvexAuthProvider>
+    </ConvexProvider>
+  );
+}
+```
+
+### Navigation Patterns
+
+<Tabs>
+  <Tab title="Programmatic Navigation">
+    ```tsx
+    import { router } from "expo-router";
+    
+    // Navigate to show detail
+    router.push(`/show/${showId}`);
+    
+    // Navigate to user profile
+    router.push(`/profile/${userId}`);
+    
+    // Go back
+    router.back();
+    
+    // Replace current screen
+    router.replace("/home");
+    ```
+  </Tab>
+  
+  <Tab title="Link Component">
+    ```tsx
+    import { Link } from "expo-router";
+    
+    <Link href={`/show/${show._id}`}>
+      <Poster url={show.posterUrl} title={show.title} />
+    </Link>
+    ```
+  </Tab>
+  
+  <Tab title="Deep Linking">
+    Expo Router automatically handles deep links:
+    
+    - `plotlist://show/123` → `/show/123`
+    - `plotlist://profile/abc` → `/profile/abc`
+    
+    Configure in `app.json`:
+    
+    ```json
+    {
+      "expo": {
+        "scheme": "plotlist"
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Styling with NativeWind
+
+NativeWind enables Tailwind CSS utility classes in React Native.
+
+### Configuration
+
+```js tailwind.config.js
+module.exports = {
+  content: [
+    "./app/**/*.{js,jsx,ts,tsx}",
+    "./components/**/*.{js,jsx,ts,tsx}"
+  ],
+  theme: {
+    extend: {
+      colors: {
+        primary: "#4F46E5",
+        background: "#0A0A0A",
+      }
+    }
+  }
+}
+```
+
+### Usage Examples
+
+```tsx components/PrimaryButton.tsx
+import { Pressable, Text } from "react-native";
+
+export function PrimaryButton({ title, onPress }: Props) {
+  return (
+    <Pressable 
+      className="bg-primary px-6 py-3 rounded-full active:opacity-80"
+      onPress={onPress}
+    >
+      <Text className="text-white font-semibold text-center">
+        {title}
+      </Text>
+    </Pressable>
+  );
+}
+```
+
+## State Management
+
+### Convex React Hooks
+
+State management is handled primarily through Convex React hooks, eliminating the need for Redux or MobX.
+
+<Tabs>
+  <Tab title="useQuery">
+    Subscribe to realtime data:
+    
+    ```tsx
+    import { useQuery } from "convex/react";
+    import { api } from "@/convex/_generated/api";
+    
+    function HomeScreen() {
+      const feed = useQuery(api.feed.getPersonalFeed, {
+        limit: 20
+      });
+      
+      if (feed === undefined) {
+        return <LoadingScreen />;
+      }
+      
+      return <FeedList items={feed} />;
+    }
+    ```
+  </Tab>
+  
+  <Tab title="useMutation">
+    Execute mutations with optimistic updates:
+    
+    ```tsx
+    import { useMutation } from "convex/react";
+    import { api } from "@/convex/_generated/api";
+    
+    function FollowButton({ userId }: Props) {
+      const follow = useMutation(api.follows.follow);
+      const [isOptimistic, setIsOptimistic] = useState(false);
+      
+      const handleFollow = async () => {
+        setIsOptimistic(true);
+        try {
+          await follow({ followeeId: userId });
+        } finally {
+          setIsOptimistic(false);
+        }
+      };
+      
+      return (
+        <PrimaryButton 
+          title="Follow" 
+          onPress={handleFollow}
+          disabled={isOptimistic}
+        />
+      );
+    }
+    ```
+  </Tab>
+  
+  <Tab title="useAction">
+    Call backend actions for complex operations:
+    
+    ```tsx
+    import { useAction } from "convex/react";
+    import { api } from "@/convex/_generated/api";
+    
+    function SearchScreen() {
+      const searchShows = useAction(api.embeddings.searchShows);
+      const [results, setResults] = useState([]);
+      
+      const handleSearch = async (text: string) => {
+        const shows = await searchShows({ text, limit: 20 });
+        setResults(shows);
+      };
+      
+      return <SearchInput onSubmit={handleSearch} />;
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Authentication State
+
+```tsx components/AuthGate.tsx
+import { useConvexAuth } from "@convex-dev/auth/react";
+import { Redirect } from "expo-router";
+
+export function AuthGate({ children }: Props) {
+  const { isLoading, isAuthenticated } = useConvexAuth();
+  
+  if (isLoading) {
+    return <LoadingScreen />;
+  }
+  
+  if (!isAuthenticated) {
+    return <Redirect href="/(auth)/sign-in" />;
+  }
+  
+  return <>{children}</>;
+}
+```
+
+## Component Architecture
+
+### Component Directory
+
+```text
+components/
+├── AuthGate.tsx               # Authentication wrapper
+├── Screen.tsx                 # Base screen wrapper
+├── LoadingScreen.tsx          # Loading state
+├── EmptyState.tsx             # Empty state UI
+│
+├── PrimaryButton.tsx          # Primary action button
+├── SecondaryButton.tsx        # Secondary action button
+├── TextField.tsx              # Text input field
+├── ActionSheet.tsx            # Bottom sheet menu
+│
+├── Poster.tsx                 # Show poster image
+├── Avatar.tsx                 # User avatar
+├── ShowRow.tsx                # Show list item
+├── UserRow.tsx                # User list item
+├── ReviewRow.tsx              # Review list item
+├── ListRow.tsx                # List list item
+│
+├── StatusSelector.tsx         # Watchlist status picker
+├── StarRating.tsx             # Star rating input/display
+├── EpisodeGuide.tsx           # Episode list with progress
+├── SegmentedControl.tsx       # Tab switcher
+├── FilterDropdown.tsx         # Filter menu
+│
+├── FeedItem.tsx               # Activity feed item
+├── RecommendationRail.tsx     # Horizontal show rail
+├── UpNextRail.tsx             # Up next episode rail
+├── ReleaseCalendarPreview.tsx # Calendar preview widget
+├── TasteMatchSummary.tsx      # Taste match indicator
+│
+└── Comments.tsx               # Comment list and input
+```
+
+### Example Component
+
+```tsx components/ShowRow.tsx
+import { View, Text, Pressable } from "react-native";
+import { Link } from "expo-router";
+import { Poster } from "./Poster";
+import { Tag } from "./Tag";
+
+export function ShowRow({ show }: { show: ShowDoc }) {
+  return (
+    <Link href={`/show/${show._id}`} asChild>
+      <Pressable className="flex-row p-4 active:opacity-70">
+        <Poster 
+          url={show.posterUrl} 
+          title={show.title}
+          className="w-20 h-30 rounded-md"
+        />
+        
+        <View className="flex-1 ml-4 justify-center">
+          <Text className="text-white font-semibold text-lg">
+            {show.title}
+          </Text>
+          
+          {show.year && (
+            <Text className="text-gray-400 text-sm">
+              {show.year}
+            </Text>
+          )}
+          
+          {show.genreIds && (
+            <View className="flex-row gap-2 mt-2">
+              {mapGenreIdsToNames(show.genreIds).slice(0, 2).map(genre => (
+                <Tag key={genre} label={genre} />
+              ))}
+            </View>
+          )}
+        </View>
+      </Pressable>
+    </Link>
+  );
+}
+```
+
+## Performance Optimizations
+
+### FlashList for Large Lists
+
+FlashList provides superior performance for long scrolling lists:
+
+```tsx app/(tabs)/home.tsx
+import { FlashList } from "@shopify/flash-list";
+import { useQuery } from "convex/react";
+import { api } from "@/convex/_generated/api";
+
+function HomeScreen() {
+  const feed = useQuery(api.feed.getPersonalFeed, { limit: 50 });
+  
+  return (
+    <FlashList
+      data={feed}
+      renderItem={({ item }) => <FeedItem item={item} />}
+      estimatedItemSize={200}
+      keyExtractor={(item) => item._id}
+    />
+  );
+}
+```
+
+### Reanimated for Smooth Animations
+
+```tsx components/LikeButton.tsx
+import Animated, { 
+  useAnimatedStyle, 
+  useSharedValue, 
+  withSpring 
+} from "react-native-reanimated";
+
+function LikeButton({ isLiked, onPress }: Props) {
+  const scale = useSharedValue(1);
+  
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }]
+  }));
+  
+  const handlePress = () => {
+    scale.value = withSpring(1.2, {}, () => {
+      scale.value = withSpring(1);
+    });
+    onPress();
+  };
+  
+  return (
+    <Animated.View style={animatedStyle}>
+      <Pressable onPress={handlePress}>
+        <HeartIcon filled={isLiked} />
+      </Pressable>
+    </Animated.View>
+  );
+}
+```
+
+### Image Optimization
+
+```tsx components/Poster.tsx
+import { Image } from "expo-image";
+
+function Poster({ url, title }: Props) {
+  return (
+    <Image
+      source={{ uri: url }}
+      placeholder={blurhash}
+      contentFit="cover"
+      transition={200}
+      cachePolicy="memory-disk"
+      alt={title}
+    />
+  );
+}
+```
+
+## Client Utilities
+
+The `lib/` directory contains client-side helpers:
+
+```text
+lib/
+├── convex.ts              # Convex client initialization
+├── authStorage.ts         # Secure token storage
+├── format.ts              # Date/number formatting
+├── phone.ts               # Phone number utilities
+├── deviceContacts.ts      # Contact sync helpers
+├── contactSync.ts         # Contact hashing logic
+├── preferences.ts         # User preferences
+├── seasonDetails.ts       # Season data helpers
+├── seasonGuide.ts         # Episode guide logic
+└── releaseCalendar.ts     # Calendar date utilities
+```
+
+### Example: Date Formatting
+
+```ts lib/format.ts
+import { format, formatDistanceToNow } from "date-fns";
+
+export function formatRelativeTime(timestamp: number): string {
+  return formatDistanceToNow(timestamp, { addSuffix: true });
+}
+
+export function formatDate(timestamp: number): string {
+  return format(timestamp, "MMM d, yyyy");
+}
+```
+
+## Testing
+
+Tests use React Native Testing Library:
+
+```tsx tests/components/PrimaryButton.test.tsx
+import { render, fireEvent } from "@testing-library/react-native";
+import { PrimaryButton } from "@/components/PrimaryButton";
+
+describe("PrimaryButton", () => {
+  it("calls onPress when tapped", () => {
+    const onPress = jest.fn();
+    const { getByText } = render(
+      <PrimaryButton title="Submit" onPress={onPress} />
+    );
+    
+    fireEvent.press(getByText("Submit"));
+    expect(onPress).toHaveBeenCalledTimes(1);
+  });
+});
+```
+
+Run tests:
+
+```bash
+npm run test
+```

@@ -1,0 +1,385 @@
+---
+title: "Lists"
+description: "Create and manage user-curated lists of TV shows"
+---
+
+## Overview
+
+Lists allow users to organize TV shows into custom collections. Each list can be public or private, include a custom cover image, and contain an ordered collection of shows.
+
+## Data Model
+
+### List
+
+```typescript
+{
+  _id: Id<"lists">,
+  ownerId: Id<"users">,
+  title: string,
+  description?: string,
+  isPublic: boolean,
+  coverStorageId?: Id<"_storage">,
+  createdAt: number,
+  updatedAt: number
+}
+```
+
+### List Item
+
+```typescript
+{
+  _id: Id<"listItems">,
+  listId: Id<"lists">,
+  showId: Id<"shows">,
+  position: number,
+  addedAt: number
+}
+```
+
+## Creating Lists
+
+### Create a New List
+
+Create a new list with a title, optional description, and visibility setting.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const createList = useMutation(api.lists.create);
+
+// Create a public list
+const listId = await createList({
+  title: "My Favorite Sci-Fi Shows",
+  description: "A curated collection of the best science fiction series",
+  isPublic: true,
+});
+```
+
+<ParamField path="title" type="string" required>
+  The list title (max 120 characters)
+</ParamField>
+
+<ParamField path="description" type="string">
+  Optional description of the list (max 2000 characters)
+</ParamField>
+
+<ParamField path="isPublic" type="boolean" required>
+  Whether the list is publicly visible or private
+</ParamField>
+
+<ResponseField name="listId" type="Id<'lists'>">
+  The ID of the newly created list
+</ResponseField>
+
+## Updating Lists
+
+### Update List Details
+
+Modify a list's title, description, visibility, or cover image.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const updateList = useMutation(api.lists.update);
+
+await updateList({
+  listId,
+  title: "Updated Title",
+  isPublic: false,
+  coverStorageId: storageId, // Optional custom cover
+});
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list to update
+</ParamField>
+
+<ParamField path="title" type="string">
+  New title for the list (max 120 characters)
+</ParamField>
+
+<ParamField path="description" type="string">
+  New description (max 2000 characters)
+</ParamField>
+
+<ParamField path="isPublic" type="boolean">
+  Update visibility setting
+</ParamField>
+
+<ParamField path="coverStorageId" type="Id<'_storage'>">
+  Storage ID for a custom cover image
+</ParamField>
+
+### Delete a List
+
+Delete a list and all its items. Only the list owner can delete their list.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const deleteList = useMutation(api.lists.deleteList);
+
+await deleteList({ listId });
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list to delete
+</ParamField>
+
+## Managing List Items
+
+### Add a Show to a List
+
+Add a show to an existing list. Shows are automatically positioned at the end.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const addToList = useMutation(api.listItems.add);
+
+const itemId = await addToList({
+  listId,
+  showId,
+});
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list
+</ParamField>
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The ID of the show to add
+</ParamField>
+
+<ResponseField name="itemId" type="Id<'listItems'>">
+  The ID of the newly created list item
+</ResponseField>
+
+<Warning>
+  Attempting to add a show that's already in the list will throw an error: "Show already in list"
+</Warning>
+
+### Remove a Show from a List
+
+Remove a specific item from a list.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const removeFromList = useMutation(api.listItems.remove);
+
+await removeFromList({ listItemId });
+```
+
+<ParamField path="listItemId" type="Id<'listItems'>" required>
+  The ID of the list item to remove
+</ParamField>
+
+### Toggle a Show in a List
+
+Add or remove a show from a list in a single operation.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const toggleInList = useMutation(api.listItems.toggle);
+
+const result = await toggleInList({
+  listId,
+  showId,
+});
+
+if (result.added) {
+  console.log("Show added to list");
+} else {
+  console.log("Show removed from list");
+}
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list
+</ParamField>
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The ID of the show to toggle
+</ParamField>
+
+<ResponseField name="added" type="boolean">
+  `true` if the show was added, `false` if it was removed
+</ResponseField>
+
+### Reorder List Items
+
+Change the order of shows in a list by providing a new ordered array of item IDs.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const reorderList = useMutation(api.listItems.reorder);
+
+await reorderList({
+  listId,
+  orderedItemIds: [itemId3, itemId1, itemId2], // New order
+});
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list to reorder
+</ParamField>
+
+<ParamField path="orderedItemIds" type="Id<'listItems'>[]" required>
+  Array of list item IDs in the desired order
+</ParamField>
+
+## Querying Lists
+
+### Get a Single List
+
+Retrieve a list by ID. Private lists can only be accessed by their owner.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery } from "convex/react";
+
+const list = useQuery(api.lists.get, { listId });
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list to retrieve
+</ParamField>
+
+<ResponseField name="list" type="List | null">
+  The list object, or `null` if not found
+</ResponseField>
+
+### Get List Items
+
+Retrieve all items in a list, ordered by position.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery } from "convex/react";
+
+const items = useQuery(api.listItems.list, { listId });
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list
+</ParamField>
+
+<ResponseField name="items" type="ListItem[]">
+  Array of list items ordered by position
+</ResponseField>
+
+### Get List Items with Show Details
+
+Retrieve list items along with their associated show data.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery } from "convex/react";
+
+const detailedItems = useQuery(api.listItems.listDetailed, { listId });
+
+// Each item includes both the list item and show data
+detailedItems?.forEach(({ item, show }) => {
+  console.log(`${item.position}: ${show?.title}`);
+});
+```
+
+<ParamField path="listId" type="Id<'lists'>" required>
+  The ID of the list
+</ParamField>
+
+<ResponseField name="items" type="Array<{ item: ListItem, show: Show | null }>">
+  Array of objects containing both the list item and associated show
+</ResponseField>
+
+### Get User's Lists
+
+Retrieve all lists owned by a user (private view - user can only see their own lists).
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { usePaginatedQuery } from "convex/react";
+
+const { results, status, loadMore } = usePaginatedQuery(
+  api.lists.listForUser,
+  { userId },
+  { initialNumItems: 10 }
+);
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The ID of the user (must be the current user)
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Pagination options for the query
+</ParamField>
+
+### Get User's Public Lists
+
+Retrieve only public lists owned by a user.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { usePaginatedQuery } from "convex/react";
+
+const { results, status, loadMore } = usePaginatedQuery(
+  api.lists.listPublicForUser,
+  { userId },
+  { initialNumItems: 10 }
+);
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The ID of the user whose public lists to retrieve
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Pagination options for the query
+</ParamField>
+
+### Check Show Membership
+
+Check which of the current user's lists contain a specific show.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useQuery } from "convex/react";
+
+const listIds = useQuery(api.listItems.getShowMembership, { showId });
+
+// Returns array of list IDs that contain this show
+console.log(`This show is in ${listIds?.length} of your lists`);
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The ID of the show to check
+</ParamField>
+
+<ResponseField name="listIds" type="Id<'lists'>[]">
+  Array of list IDs that contain the show
+</ResponseField>
+
+## Rate Limits
+
+- **Creating lists**: 20 requests per hour per user
+- **Updating lists**: 20 requests per hour per user
+- **Adding/toggling items**: 60 requests per minute per user
+- **Reordering**: 60 requests per minute per user
+
+## Privacy
+
+- **Public lists** can be viewed by anyone
+- **Private lists** can only be accessed by the owner
+- Users can only modify lists they own
+- The user's list count (`countsLists`) is automatically updated when creating or deleting lists

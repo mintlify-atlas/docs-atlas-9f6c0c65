@@ -1,0 +1,347 @@
+---
+title: "Reviews & Ratings"
+description: "Create and manage show and episode reviews with ratings, text, and spoiler handling"
+---
+
+## Overview
+
+The reviews system allows users to create reviews for both entire shows and individual episodes. Reviews include a rating (0.5-5 stars), optional text, and spoiler flags.
+
+## Data Model
+
+Reviews are stored in the `reviews` table with the following schema:
+
+```typescript
+reviews: {
+  authorId: Id<"users">,
+  showId: Id<"shows">,
+  rating: number,              // 0.5 to 5.0
+  reviewText?: string,         // Max 5000 characters
+  spoiler: boolean,
+  seasonNumber?: number,       // For episode reviews
+  episodeNumber?: number,      // For episode reviews
+  episodeTitle?: string,
+  createdAt: number,
+  updatedAt?: number
+}
+```
+
+**Indexes:**
+- `by_show_createdAt`: Query reviews by show
+- `by_author_createdAt`: Query reviews by author
+- `by_author_show`: Find user's review for a show
+- `by_show_episode`: Query episode-specific reviews
+
+## Creating Reviews
+
+### Create Show Review
+
+Create a show-level review. Users can only have one review per show.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const createReview = useMutation(api.reviews.create);
+
+await createReview({
+  showId: showId,
+  rating: 4.5,
+  reviewText: "An incredible series with outstanding character development.",
+  spoiler: false
+});
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show being reviewed
+</ParamField>
+
+<ParamField path="rating" type="number" required>
+  Rating between 0.5 and 5.0 (increments of 0.5)
+</ParamField>
+
+<ParamField path="reviewText" type="string">
+  Review text (max 5000 characters)
+</ParamField>
+
+<ParamField path="spoiler" type="boolean" required>
+  Whether the review contains spoilers
+</ParamField>
+
+<ParamField path="seasonNumber" type="number">
+  Season number for episode reviews
+</ParamField>
+
+<ParamField path="episodeNumber" type="number">
+  Episode number for episode reviews
+</ParamField>
+
+<ParamField path="episodeTitle" type="string">
+  Episode title for context
+</ParamField>
+
+<ResponseField name="reviewId" type="Id<'reviews'>">
+  The ID of the created review
+</ResponseField>
+
+<Warning>
+  Show-level reviews generate feed items for the author and their followers. Episode ratings do not create feed items.
+</Warning>
+
+**Rate Limit:** 10 reviews per hour per user
+
+### Rate Episode
+
+Create or update an episode rating. Users can rate multiple episodes of the same show.
+
+```typescript
+const rateEpisode = useMutation(api.reviews.rateEpisode);
+
+await rateEpisode({
+  showId: showId,
+  seasonNumber: 1,
+  episodeNumber: 5,
+  episodeTitle: "The One Where Monica Gets a Roommate",
+  rating: 4.0,
+  reviewText: "Great series premiere!",
+  spoiler: false
+});
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show containing the episode
+</ParamField>
+
+<ParamField path="seasonNumber" type="number" required>
+  Season number
+</ParamField>
+
+<ParamField path="episodeNumber" type="number" required>
+  Episode number
+</ParamField>
+
+<ParamField path="rating" type="number" required>
+  Rating between 0.5 and 5.0
+</ParamField>
+
+<ParamField path="episodeTitle" type="string">
+  Episode title for display
+</ParamField>
+
+<ParamField path="reviewText" type="string">
+  Optional review text
+</ParamField>
+
+<ParamField path="spoiler" type="boolean">
+  Whether the review contains spoilers (defaults to false)
+</ParamField>
+
+**Rate Limit:** 30 episode ratings per minute
+
+**Behavior:** If a rating already exists for this episode, it will be updated. Otherwise, a new rating is created.
+
+## Editing Reviews
+
+Update an existing review. Only the author can edit their reviews.
+
+```typescript
+const editReview = useMutation(api.reviews.edit);
+
+await editReview({
+  reviewId: reviewId,
+  rating: 5.0,
+  reviewText: "Updated: Even better on rewatch!",
+  spoiler: true
+});
+```
+
+<ParamField path="reviewId" type="Id<'reviews'>" required>
+  The review to update
+</ParamField>
+
+<ParamField path="rating" type="number">
+  New rating (must be between 0.5 and 5.0)
+</ParamField>
+
+<ParamField path="reviewText" type="string">
+  Updated review text
+</ParamField>
+
+<ParamField path="spoiler" type="boolean">
+  Updated spoiler flag
+</ParamField>
+
+**Rate Limit:** 10 edits per hour per user
+
+## Deleting Reviews
+
+### Delete Show Review
+
+Delete a review and its associated feed items.
+
+```typescript
+const deleteReview = useMutation(api.reviews.deleteReview);
+
+await deleteReview({ reviewId });
+```
+
+### Remove Episode Rating
+
+Remove a specific episode rating.
+
+```typescript
+const removeEpisodeRating = useMutation(api.reviews.removeEpisodeRating);
+
+await removeEpisodeRating({
+  showId: showId,
+  seasonNumber: 1,
+  episodeNumber: 5
+});
+```
+
+## Querying Reviews
+
+### Get Single Review
+
+```typescript
+const review = useQuery(api.reviews.get, { reviewId });
+```
+
+### Get Detailed Review
+
+Includes author and show information.
+
+```typescript
+const getDetailed = useQuery(api.reviews.getDetailed, { reviewId });
+
+// Returns:
+// {
+//   review: Review,
+//   author: PublicUser,
+//   show: Show
+// }
+```
+
+### List Reviews for Show
+
+Get paginated show-level reviews (excludes episode ratings).
+
+```typescript
+const { results, continueCursor, isDone } = usePaginatedQuery(
+  api.reviews.listForShowDetailed,
+  { showId },
+  { initialNumItems: 20 }
+);
+
+// Each result contains:
+// {
+//   review: Review,
+//   author: PublicUser,
+//   authorAvatarUrl: string | null
+// }
+```
+
+### List Reviews for User
+
+```typescript
+const { results } = usePaginatedQuery(
+  api.reviews.listForUserDetailed,
+  { userId },
+  { initialNumItems: 20 }
+);
+
+// Each result contains:
+// {
+//   review: Review,
+//   show: Show | null
+// }
+```
+
+### List Episode Reviews
+
+Get reviews with text for a specific episode.
+
+```typescript
+const episodeReviews = useQuery(api.reviews.listForEpisodeDetailed, {
+  showId,
+  seasonNumber: 1,
+  episodeNumber: 5,
+  limit: 20
+});
+
+// Returns array of:
+// {
+//   review: Review,
+//   author: PublicUser,
+//   authorAvatarUrl: string | null
+// }
+```
+
+<Note>
+  Only returns episode reviews that have `reviewText`. Pure ratings without text are excluded.
+</Note>
+
+## Episode-Specific Queries
+
+### Get My Episode Ratings
+
+Get all episode ratings for a show by the current user.
+
+```typescript
+const myRatings = useQuery(api.reviews.getMyEpisodeRatings, { showId });
+
+// Returns array of Review objects for all rated episodes
+```
+
+### Get Single Episode Rating
+
+```typescript
+const myRating = useQuery(api.reviews.getMyEpisodeRating, {
+  showId,
+  seasonNumber: 1,
+  episodeNumber: 5
+});
+```
+
+### Get Episode Statistics
+
+Get average rating and review count for an episode.
+
+```typescript
+const stats = useQuery(api.reviews.getEpisodeStats, {
+  showId,
+  seasonNumber: 1,
+  episodeNumber: 5
+});
+
+// Returns:
+// {
+//   averageRating: number,
+//   reviewCount: number
+// }
+// or null if no reviews exist
+```
+
+## Review Constraints
+
+- **Rating Range:** Must be between 0.5 and 5.0
+- **Text Length:** Max 5000 characters (automatically truncated)
+- **Uniqueness:** One show-level review per user per show
+- **Episode Reviews:** One review per user per episode
+- **Feed Generation:** Only show-level reviews create feed items
+- **Follower Limit:** Feed items distributed to first 500 followers
+
+## Side Effects
+
+When creating or editing reviews:
+
+1. User's `countsReviews` is updated
+2. Feed items are created for show-level reviews
+3. User taste artifacts are cleared and recalculated
+4. Review text is truncated to 5000 characters
+
+When deleting reviews:
+
+1. Associated feed items are deleted
+2. User's `countsReviews` is decremented
+3. User taste artifacts are cleared

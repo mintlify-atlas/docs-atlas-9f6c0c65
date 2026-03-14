@@ -1,0 +1,436 @@
+---
+title: "Episode Progress"
+description: "Track which episodes users have watched and calculate viewing progress"
+---
+
+## Overview
+
+Episode progress tracking records which specific episodes users have watched. Unlike watch states (which track overall show status), episode progress provides granular per-episode tracking for detailed viewing statistics and "up next" recommendations.
+
+## Data Model
+
+The `episodeProgress` table stores individual episode watch records:
+
+```typescript
+{
+  userId: Id<"users">;           // User who watched the episode
+  showId: Id<"shows">;           // The show
+  seasonNumber: number;          // Season number
+  episodeNumber: number;         // Episode number
+  watchedAt: number;             // Timestamp when marked as watched
+}
+```
+
+**Indexes:**
+- `by_user_show`: `[userId, showId]` - Get all watched episodes for a show
+- `by_user_watchedAt`: `[userId, watchedAt]` - User's watch history by time
+- `by_user_show_season_episode`: `[userId, showId, seasonNumber, episodeNumber]` - Check if specific episode is watched
+
+**Constraints:**
+- One record per user-show-season-episode combination
+- No duplicate episode entries per user
+
+## Mutations
+
+### toggleEpisode
+
+Mark an episode as watched or unwatched (toggles current state).
+
+```typescript
+import { api } from "@/convex/_generated/api";
+
+const result = await ctx.mutation(api.episodeProgress.toggleEpisode, {
+  showId: "jd7...",
+  seasonNumber: 1,
+  episodeNumber: 5,
+  episodeTitle: "Gray Matter",
+  createLog: true
+});
+// { watched: true }
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show ID
+</ParamField>
+
+<ParamField path="seasonNumber" type="number" required>
+  Season number (1-indexed)
+</ParamField>
+
+<ParamField path="episodeNumber" type="number" required>
+  Episode number within the season (1-indexed)
+</ParamField>
+
+<ParamField path="episodeTitle" type="string">
+  Episode title (used in watch log if created)
+</ParamField>
+
+<ParamField path="createLog" type="boolean">
+  Whether to create a watch log entry (default: true)
+</ParamField>
+
+<ResponseField name="watched" type="boolean">
+  `true` if episode is now marked as watched, `false` if unmarked
+</ResponseField>
+
+**Side Effects:**
+- Creates or deletes episode progress record
+- If `createLog` is true, creates a watch log entry and feed items
+- Increments user's `countsLogs` counter
+- May automatically update watch state:
+  - Transitions to "completed" if all available episodes are watched
+  - Transitions to "watching" if a completed show has unwatched episodes
+
+**Rate Limiting:**
+- 60 requests per 60 seconds per user
+- Rate limit key: `ep:{userId}`
+
+### markSeasonWatched
+
+Mark all episodes in a season as watched at once.
+
+```typescript
+const result = await ctx.mutation(api.episodeProgress.markSeasonWatched, {
+  showId: "jd7...",
+  seasonNumber: 1,
+  createLog: true,
+  episodes: [
+    { episodeNumber: 1, title: "Pilot" },
+    { episodeNumber: 2, title: "Cat's in the Bag..." },
+    { episodeNumber: 3, title: "...And the Bag's in the River" },
+    // ... all episodes in season
+  ]
+});
+// { markedCount: 7 }
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show ID
+</ParamField>
+
+<ParamField path="seasonNumber" type="number" required>
+  Season number to mark as watched
+</ParamField>
+
+<ParamField path="createLog" type="boolean">
+  Whether to create a watch log entry (default: true)
+</ParamField>
+
+<ParamField path="episodes" type="array" required>
+  Array of episode objects with:
+  - `episodeNumber` (number, required)
+  - `title` (string, optional)
+</ParamField>
+
+<ResponseField name="markedCount" type="number">
+  Number of new episodes marked as watched (skips already-watched episodes)
+</ResponseField>
+
+**Side Effects:**
+- Creates episode progress records for unwatched episodes
+- Skips episodes already marked as watched
+- Creates a single watch log for the entire season
+- May transition watch state to "completed"
+
+**Rate Limiting:**
+- 10 requests per 60 seconds per user
+- Rate limit key: `ep-season:{userId}`
+
+### unmarkSeasonWatched
+
+Remove all episode progress records for a season.
+
+```typescript
+const result = await ctx.mutation(api.episodeProgress.unmarkSeasonWatched, {
+  showId: "jd7...",
+  seasonNumber: 1
+});
+// { removedCount: 7 }
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show ID
+</ParamField>
+
+<ParamField path="seasonNumber" type="number" required>
+  Season number to unmark
+</ParamField>
+
+<ResponseField name="removedCount" type="number">
+  Number of episode progress records deleted
+</ResponseField>
+
+**Side Effects:**
+- May transition watch state from "completed" to "watching" if episodes remain
+
+## Queries
+
+### getProgressForShow
+
+Get all watched episodes for a specific show.
+
+```typescript
+const progress = await ctx.query(api.episodeProgress.getProgressForShow, {
+  showId: "jd7..."
+});
+// [
+//   { seasonNumber: 1, episodeNumber: 1, watchedAt: 1234567890 },
+//   { seasonNumber: 1, episodeNumber: 2, watchedAt: 1234567900 },
+//   ...
+// ]
+```
+
+<ParamField path="showId" type="Id<'shows'>" required>
+  The show to get progress for
+</ParamField>
+
+<ResponseField name="progress" type="Doc<'episodeProgress'>[]">
+  Array of episode progress records for this show
+</ResponseField>
+
+### getStats
+
+Get viewing statistics for the current user.
+
+```typescript
+const stats = await ctx.query(api.episodeProgress.getStats, {});
+// {
+//   totalEpisodes: 342,
+//   showsWithProgress: 23,
+//   totalMinutes: 14364
+// }
+```
+
+<ResponseField name="totalEpisodes" type="number">
+  Total number of episodes watched across all shows
+</ResponseField>
+
+<ResponseField name="showsWithProgress" type="number">
+  Number of unique shows with at least one episode watched
+</ResponseField>
+
+<ResponseField name="totalMinutes" type="number">
+  Estimated total minutes watched (uses episode runtime from TMDB cache, defaults to 42 minutes if unknown)
+</ResponseField>
+
+### getUpNext
+
+Get the next unwatched episode for each show the user is watching or has completed.
+
+```typescript
+const upNext = await ctx.query(api.episodeProgress.getUpNext, {});
+// [
+//   {
+//     showId: "jd7...",
+//     show: { title: "Breaking Bad", posterUrl: "...", ... },
+//     totalWatched: 15,
+//     lastWatchedSeason: 2,
+//     lastWatchedEpisode: 8,
+//     nextSeasonNumber: 2,
+//     nextEpisodeNumber: 9,
+//     nextAirDate: null,
+//     isUpcoming: false,
+//     lastWatchedAt: 1234567890,
+//     stateUpdatedAt: 1234567890
+//   },
+//   ...
+// ]
+```
+
+<ResponseField name="upNext" type="array">
+  Array of objects containing:
+  - `showId` - Show ID
+  - `show` - Show metadata (title, poster, external IDs)
+  - `totalWatched` - Total episodes watched for this show
+  - `lastWatchedSeason` - Last season watched
+  - `lastWatchedEpisode` - Last episode watched in that season
+  - `nextSeasonNumber` - Next episode's season
+  - `nextEpisodeNumber` - Next episode's number
+  - `nextAirDate` - Timestamp when next episode airs (null if already aired)
+  - `isUpcoming` - True if next episode hasn't aired yet
+  - `lastWatchedAt` - When the last episode was watched
+  - `stateUpdatedAt` - When the watch state was last updated
+</ResponseField>
+
+**Logic:**
+1. Queries shows with status "watching" or "completed"
+2. For each show, fetches episode progress and season details from TMDB cache
+3. Determines the next unwatched episode:
+   - Scans seasons in order, checking cached episode data
+   - Skips episodes that haven't aired yet (unless show is ended)
+   - If all aired episodes are watched, checks for upcoming episodes
+   - Returns null (filters out) if show is ended and all episodes are watched
+4. Sorts by most recently watched (prioritizes active shows)
+
+**Note:** This query can be expensive for users watching many shows. It fetches TMDB cache data for each show and performs complex episode matching logic.
+
+## Automatic Watch State Transitions
+
+The episode progress system automatically manages watch states based on completion:
+
+### Transition to "Completed"
+
+Occurs when:
+- User marks an episode as watched
+- All available episodes have been watched
+- Show has ended OR season details are cached and all aired episodes are complete
+
+```typescript
+if (existingState.status !== "completed" && watchedCount >= availableEpisodes) {
+  await transitionWatchState(ctx, user, showId, "completed", now);
+}
+```
+
+### Transition to "Watching"
+
+Occurs when:
+- User unmarks an episode from a "completed" show
+- There are now unwatched available episodes
+
+```typescript
+if (existingState.status === "completed" && 
+    watchedCount > 0 && 
+    watchedCount < availableEpisodes) {
+  await transitionWatchState(ctx, user, showId, "watching", now);
+}
+```
+
+### Available Episode Calculation
+
+The system determines "available episodes" by:
+1. Checking TMDB details cache for season information
+2. For each season:
+   - If season episode cache exists, count aired episodes
+   - If show is ended, count all episodes
+   - Otherwise, count episodes with `airDate <= now`
+3. For seasons without episode cache:
+   - Use `episode_count` from season metadata if season has aired
+   - Only for seasons before the latest season
+
+## Example Usage
+
+### Tracking Episode Viewing
+
+```typescript
+// User clicks "Mark as watched" on S01E05
+const result = await ctx.mutation(api.episodeProgress.toggleEpisode, {
+  showId: show._id,
+  seasonNumber: 1,
+  episodeNumber: 5,
+  episodeTitle: episode.name,
+  createLog: true // Creates feed activity
+});
+
+if (result.watched) {
+  console.log("Episode marked as watched!");
+} else {
+  console.log("Episode unmarked");
+}
+```
+
+### Binge-Watching a Season
+
+```typescript
+// User clicks "Mark season as watched"
+const season = await ctx.action(api.shows.getSeasonDetails, {
+  externalId: show.externalId,
+  seasonNumber: 1
+});
+
+const result = await ctx.mutation(api.episodeProgress.markSeasonWatched, {
+  showId: show._id,
+  seasonNumber: 1,
+  episodes: season.episodes.map(ep => ({
+    episodeNumber: ep.episodeNumber,
+    title: ep.name
+  }))
+});
+
+console.log(`Marked ${result.markedCount} new episodes as watched`);
+```
+
+### Displaying Progress
+
+```typescript
+// Show episode checkboxes with watch status
+const progress = await ctx.query(api.episodeProgress.getProgressForShow, {
+  showId: show._id
+});
+
+const watchedSet = new Set(
+  progress.map(p => `S${p.seasonNumber}E${p.episodeNumber}`)
+);
+
+for (const episode of season.episodes) {
+  const key = `S${season.seasonNumber}E${episode.episodeNumber}`;
+  const isWatched = watchedSet.has(key);
+  console.log(`${episode.name}: ${isWatched ? '✓' : '○'}`);
+}
+```
+
+### "Up Next" Feature
+
+```typescript
+// Display what the user should watch next
+const upNext = await ctx.query(api.episodeProgress.getUpNext, {});
+
+for (const item of upNext.slice(0, 5)) {
+  if (item.isUpcoming && item.nextAirDate) {
+    console.log(`${item.show.title} S${item.nextSeasonNumber}E${item.nextEpisodeNumber}`);
+    console.log(`  Airs ${new Date(item.nextAirDate).toLocaleDateString()}`);
+  } else {
+    console.log(`${item.show.title} S${item.nextSeasonNumber}E${item.nextEpisodeNumber}`);
+    console.log(`  Available now`);
+  }
+}
+```
+
+### Viewing Statistics
+
+```typescript
+// Profile stats widget
+const stats = await ctx.query(api.episodeProgress.getStats, {});
+
+const hours = Math.floor(stats.totalMinutes / 60);
+const minutes = stats.totalMinutes % 60;
+
+console.log(`You've watched ${stats.totalEpisodes} episodes`);
+console.log(`Across ${stats.showsWithProgress} shows`);
+console.log(`Total time: ${hours}h ${minutes}m`);
+```
+
+## Performance Considerations
+
+**Episode Progress Queries:**
+- `getProgressForShow` - Fast, indexed by `[userId, showId]`
+- `getStats` - Moderate, scans all user's episodes but uses indexes
+- `getUpNext` - Expensive, fetches TMDB cache for multiple shows
+
+**Optimization Tips:**
+1. Cache `getUpNext` results on the client (TTL: 5-10 minutes)
+2. Limit `getUpNext` to recently active shows (first 20 watch states)
+3. Use `getProgressForShow` for single-show views
+4. Pre-fetch season details when displaying episode lists
+
+## Integration with Watch Logs
+
+By default, marking an episode as watched creates a watch log:
+
+```typescript
+// toggleEpisode with createLog: true (default)
+const logId = await ctx.db.insert("watchLogs", {
+  userId: user._id,
+  showId: args.showId,
+  watchedAt: now,
+  seasonNumber: args.seasonNumber,
+  episodeNumber: args.episodeNumber,
+  episodeTitle: args.episodeTitle
+});
+```
+
+This creates:
+- A watch log entry for activity history
+- Feed items for the user and their followers
+- Updates to user's `countsLogs` counter
+
+Set `createLog: false` to skip this (useful for bulk imports or corrections).

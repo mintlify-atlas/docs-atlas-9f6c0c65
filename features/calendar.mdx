@@ -1,0 +1,448 @@
+---
+title: Release Calendar
+description: Track upcoming episodes, premieres, season returns, and finales for shows on your watchlist
+---
+
+## Overview
+
+Plotlist's release calendar aggregates upcoming episodes from shows you're tracking (watchlist, watching, or completed). It provides filtered views by event type, provider filtering, and background sync to keep release data fresh.
+
+<CardGroup cols={2}>
+  <Card title="Upcoming Episodes" icon="calendar-days">
+    All future episodes from tracked shows
+  </Card>
+  <Card title="Tonight's Releases" icon="moon">
+    Episodes airing today, filtered by time zone
+  </Card>
+  <Card title="Premieres & Returns" icon="star">
+    Series/season premieres and returning seasons
+  </Card>
+  <Card title="Finales" icon="flag-checkered">
+    Season and series finales
+  </Card>
+</CardGroup>
+
+## How It Works
+
+<Steps>
+  <Step title="Determine tracked shows">
+    Query all shows with status `watchlist`, `watching`, or `completed`
+  </Step>
+  <Step title="Load release data">
+    Fetch cached release events from `releaseEvents` table
+  </Step>
+  <Step title="Filter by view and providers">
+    Apply view filter (tonight, upcoming, premieres, etc.) and user's selected streaming providers
+  </Step>
+  <Step title="Group by date">
+    Organize events into date-based groups (e.g., "Today", "Tomorrow", "Dec 15")
+  </Step>
+  <Step title="Background refresh">
+    Stale shows are automatically synced via scheduled jobs
+  </Step>
+</Steps>
+
+## Calendar Views
+
+<Tabs>
+  <Tab title="Upcoming">
+    All future episodes across all tracked shows, sorted by air date.
+    
+    **Filtering:**
+    - Excludes past air dates
+    - Includes episodes up to 180 days in the future
+  </Tab>
+  <Tab title="Tonight">
+    Episodes airing today (in the user's local time zone).
+    
+    **User Flow:**
+    - Home screen shows "Tonight" preview rail (up to 3 items)
+    - Full calendar screen shows all episodes airing today
+  </Tab>
+  <Tab title="Premieres">
+    Series premieres (S1E1) from tracked shows.
+    
+    **Flags:**
+    - `isPremiere: true`
+    - `seasonNumber: 1`
+    - `episodeNumber: 1`
+  </Tab>
+  <Tab title="Returning">
+    Season premieres for seasons 2+.
+    
+    **Flags:**
+    - `isReturningSeason: true`
+    - `episodeNumber: 1`
+    - `seasonNumber > 1`
+  </Tab>
+  <Tab title="Finales">
+    Season finales and series finales.
+    
+    **Flags:**
+    - `isSeasonFinale: true` (last episode of a season)
+    - `isSeriesFinale: true` (show is marked as "Ended" on TMDB)
+  </Tab>
+</Tabs>
+
+## Release Event Generation
+
+Release events are built from TMDB season data:
+
+```typescript
+// From convex/releaseCalendar.ts
+async function buildFutureReleaseEvents(
+  ctx: ActionCtx,
+  show: ShowDoc
+) {
+  if (show.externalSource !== "tmdb") return [];
+
+  // Fetch show details for season list
+  const details = await ctx.runAction(
+    internal.shows.getExtendedDetailsInternal,
+    { externalId: show.externalId }
+  );
+
+  const seasons = Array.isArray(details.seasons)
+    ? details.seasons
+        .filter((season) => (season?.season_number ?? 0) > 0)
+        .sort((a, b) => a.season_number - b.season_number)
+    : [];
+
+  const maxSeasonNumber = seasons[seasons.length - 1]?.season_number ?? 0;
+  const todayStart = getStartOfLocalDayTimestamp();
+  const maxAirDate = todayStart + RELEASE_WINDOW_MS; // 180 days
+  const events = [];
+
+  for (const season of seasons) {
+    const seasonNumber = season.season_number;
+    if (seasonNumber <= 0) continue;
+
+    // Fetch season details for episode list
+    const seasonDetails = await ctx.runAction(
+      internal.shows.getSeasonDetailsInternal,
+      { externalId: show.externalId, seasonNumber }
+    );
+
+    const episodes = Array.isArray(seasonDetails.episodes)
+      ? seasonDetails.episodes
+          .filter((ep) => typeof ep?.episodeNumber === "number")
+          .sort((a, b) => a.episodeNumber - b.episodeNumber)
+      : [];
+
+    const lastEpisodeNumber = episodes[episodes.length - 1]?.episodeNumber ?? 0;
+
+    for (const episode of episodes) {
+      if (!episode.airDate) continue;
+
+      const airDateTs = getDateOnlyTimestamp(episode.airDate);
+      if (airDateTs < todayStart || airDateTs > maxAirDate) continue;
+
+      events.push({
+        showId: show._id,
+        airDate: episode.airDate,
+        airDateTs,
+        seasonNumber,
+        episodeNumber: episode.episodeNumber,
+        episodeTitle: episode.name ?? undefined,
+        ...getReleaseEventFlags({
+          seasonNumber,
+          episodeNumber: episode.episodeNumber,
+          lastEpisodeNumber,
+          maxSeasonNumber,
+          showStatus: details.status,
+        }),
+      });
+    }
+  }
+
+  return events.sort((a, b) => a.airDateTs - b.airDateTs);
+}
+```
+
+### Release Event Flags
+
+```typescript
+function getReleaseEventFlags(args: {
+  seasonNumber: number;
+  episodeNumber: number;
+  lastEpisodeNumber: number;
+  maxSeasonNumber: number;
+  showStatus?: string;
+}) {
+  return {
+    isPremiere: args.seasonNumber === 1 && args.episodeNumber === 1,
+    isReturningSeason: args.seasonNumber > 1 && args.episodeNumber === 1,
+    isSeasonFinale: args.episodeNumber === args.lastEpisodeNumber,
+    isSeriesFinale:
+      args.episodeNumber === args.lastEpisodeNumber &&
+      args.seasonNumber === args.maxSeasonNumber &&
+      args.showStatus === "Ended",
+  };
+}
+```
+
+## Background Sync
+
+Release data is cached and refreshed periodically:
+
+### Sync State Tracking
+
+```typescript
+// showReleaseSyncState table
+{
+  showId: Id<"shows">,
+  status: "idle" | "scheduled" | "running" | "ready" | "failed",
+  syncedAt?: number,
+  expiresAt?: number,
+  lastError?: string,
+  updatedAt: number,
+}
+```
+
+### Staleness Detection
+
+```typescript
+function isReleaseSyncStateStale(
+  syncState: Doc<"showReleaseSyncState"> | null,
+  now: number
+) {
+  if (!syncState) return true;
+  if (syncState.status === "failed") return true;
+  if (!syncState.expiresAt) return true;
+  return syncState.expiresAt <= now;
+}
+```
+
+### Scheduled Refresh Job
+
+A cron job runs periodically to refresh stale shows:
+
+```typescript
+export const scheduleStaleTrackedShowRefresh = internalAction({
+  handler: async (ctx) => {
+    const staleShowIds = await ctx.runQuery(
+      internal.releaseCalendar.getStaleTrackedShowIdsInternal,
+      { now: Date.now(), limit: 30 }
+    );
+
+    if (staleShowIds.length === 0) return { scheduledCount: 0 };
+
+    // Claim shows (prevent duplicate processing)
+    const claimedShowIds = [];
+    for (const showId of staleShowIds) {
+      const claimed = await ctx.runMutation(
+        internal.releaseCalendar.claimShowRefreshInternal,
+        { showId, now: Date.now() }
+      );
+      if (claimed) claimedShowIds.push(showId);
+    }
+
+    // Schedule batch refresh
+    await ctx.scheduler.runAfter(
+      0,
+      internal.releaseCalendar.refreshTrackedShowsBatch,
+      { showIds: claimedShowIds }
+    );
+
+    return { scheduledCount: claimedShowIds.length };
+  },
+});
+```
+
+### Manual Refresh
+
+Users can trigger a manual refresh:
+
+```typescript
+export const refreshForMe = action({
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    const trackedShowIds = await ctx.runQuery(
+      internal.releaseCalendar.getTrackedShowIdsForUserInternal,
+      { userId }
+    );
+
+    // Claim and schedule refresh
+    const claimedShowIds = [];
+    for (const showId of trackedShowIds) {
+      const claimed = await ctx.runMutation(
+        internal.releaseCalendar.claimShowRefreshInternal,
+        { showId, now: Date.now() }
+      );
+      if (claimed) claimedShowIds.push(showId);
+    }
+
+    await ctx.scheduler.runAfter(
+      0,
+      internal.releaseCalendar.refreshTrackedShowsBatch,
+      { showIds: claimedShowIds }
+    );
+
+    return { scheduledCount: claimedShowIds.length };
+  },
+});
+```
+
+<Note>
+Refresh operations process 6 shows at a time to avoid overwhelming TMDB API. Each batch schedules the next batch until all shows are refreshed.
+</Note>
+
+## Provider Filtering
+
+Users can filter calendar events by streaming provider:
+
+```typescript
+// User preferences stored on user record
+{
+  releaseCalendarPreferences: {
+    selectedProviders: string[], // e.g., ["Netflix", "HBO Max"]
+  }
+}
+
+// Available provider options
+const RELEASE_CALENDAR_PROVIDER_OPTIONS = [
+  "All Providers",
+  "Netflix",
+  "HBO Max",
+  "Disney+",
+  "Apple TV",
+  "Hulu",
+  "Prime Video",
+];
+```
+
+### Filtering Logic
+
+```typescript
+function buildReleaseCalendarData(args: {
+  shows: Array<{
+    _id: Id<"shows">;
+    title: string;
+    posterUrl: string | null;
+    providers: Array<{ name: string; logoUrl: string | null }>;
+    events: ReleaseEventRecord[];
+  }>;
+  today: string;
+  view: ReleaseCalendarView;
+  selectedProviders: string[];
+  limit?: number;
+}) {
+  const hasProviderFilter =
+    args.selectedProviders.length > 0 &&
+    !args.selectedProviders.includes("All Providers");
+
+  // Filter shows by provider
+  const filteredShows = hasProviderFilter
+    ? args.shows.filter((show) =>
+        show.providers.some((p) => args.selectedProviders.includes(p.name))
+      )
+    : args.shows;
+
+  // Filter events by view type
+  const filteredEvents = filteredShows.flatMap((show) =>
+    show.events
+      .filter((event) => matchesView(event, args.view, args.today))
+      .map((event) => ({ ...event, show }))
+  );
+
+  // Group by date
+  const grouped = groupByDate(filteredEvents, args.today);
+
+  return {
+    groups: grouped,
+    totalItems: filteredEvents.length,
+    staleShowIds: args.shows.filter((s) => s.isStale).map((s) => s._id),
+  };
+}
+```
+
+## UI Components
+
+<CardGroup cols={2}>
+  <Card title="Calendar Screen" icon="calendar">
+    `/app/calendar.tsx` - Full calendar with view switcher
+  </Card>
+  <Card title="Release Calendar Preview" icon="calendar-days">
+    `/components/ReleaseCalendarPreview.tsx` - Home screen rail
+  </Card>
+  <Card title="Provider Filter" icon="filter">
+    Multi-select dropdown for streaming services
+  </Card>
+  <Card title="Event Badge" icon="tag">
+    Labels for "Premiere", "Finale", "Returning Season"
+  </Card>
+</CardGroup>
+
+## Data Flow Example
+
+```typescript
+// 1. User opens calendar screen
+const calendarData = useQuery(api.releaseCalendar.listForMe, {
+  view: "upcoming",
+  today: "2026-03-14",
+  limit: 50,
+});
+
+// 2. Backend queries tracked shows
+const trackedShowIds = await getTrackedShowIdsForUser(ctx, user._id);
+
+// 3. Load release events for each show
+const shows = await Promise.all(
+  trackedShowIds.map(async (showId) => {
+    const show = await ctx.db.get(showId);
+    const events = await ctx.db
+      .query("releaseEvents")
+      .withIndex("by_show_airDateTs", (q) => q.eq("showId", showId))
+      .collect();
+
+    return { show, events };
+  })
+);
+
+// 4. Filter and group
+const result = buildReleaseCalendarData({
+  shows,
+  today: "2026-03-14",
+  view: "upcoming",
+  selectedProviders: user.releaseCalendarPreferences?.selectedProviders ?? [],
+});
+
+// 5. Return grouped events
+return {
+  groups: [
+    {
+      dateKey: "2026-03-14",
+      label: "Today",
+      items: [
+        {
+          showId: "...",
+          showTitle: "Breaking Bad",
+          posterUrl: "...",
+          seasonNumber: 3,
+          episodeNumber: 7,
+          episodeTitle: "One Minute",
+          airDate: "2026-03-14",
+          isPremiere: false,
+          isSeasonFinale: false,
+        },
+      ],
+    },
+  ],
+  totalItems: 42,
+  staleShowIds: ["..."],
+};
+```
+
+<Info>
+The calendar only includes shows with status `watchlist`, `watching`, or `completed`. Dropped shows are excluded.
+</Info>
+
+## Caching Strategy
+
+- **Release events:** Cached for 12 hours per show
+- **TMDB season data:** Cached indefinitely, refreshed on manual sync
+- **Provider data:** Extracted from TMDB `watchProviders` field in details cache
+
+<Warning>
+If a show's TMDB data is incomplete (missing season air dates or episode counts), the calendar may show partial or no results for that show.
+</Warning>

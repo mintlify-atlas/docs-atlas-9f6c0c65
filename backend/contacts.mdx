@@ -1,0 +1,446 @@
+---
+title: "Contact Sync"
+description: "Privacy-preserving contact synchronization for discovering friends and sending invites"
+---
+
+## Overview
+
+The contact sync system allows users to discover which of their contacts are already using the app, and invite those who aren't. It uses **privacy-preserving phone number hashing** to match contacts without storing raw phone numbers.
+
+## Security Model
+
+### Phone Number Hashing
+
+Phone numbers are hashed before storage using a cryptographic hash:
+
+```typescript
+import { hashPhoneNumber, normalizePhoneNumber } from "./phone";
+
+const normalizedPhone = normalizePhoneNumber("+1 (555) 123-4567");
+// Returns: "+15551234567"
+
+const phoneHash = await hashPhoneNumber(normalizedPhone);
+// Returns: "sha256-hash-of-normalized-number"
+```
+
+**Privacy Properties:**
+- Raw phone numbers are never stored in the database
+- Only cryptographic hashes are persisted
+- Hashes cannot be reversed to obtain phone numbers
+- Matching is performed on hashes, not plain text
+
+<Warning>
+  Phone number hashes are stored in both the `users` table (`phoneHash` field) and the `contactSyncEntries` table (`contactHash` field). Never store raw phone numbers in your database.
+</Warning>
+
+## Data Model
+
+### Contact Sync Entries
+
+```typescript
+contactSyncEntries: {
+  ownerId: Id<"users">,          // User who synced this contact
+  sourceRecordId?: string,       // Client-side contact ID (optional)
+  displayName: string,           // Contact's name from address book
+  contactHash: string,           // Hashed phone number
+  matchedUserId?: Id<"users">,   // Matched user (if found)
+  invitedAt?: number,            // When invite was sent
+  createdAt: number,
+  updatedAt: number
+}
+```
+
+**Indexes:**
+- `by_owner_updatedAt`: Query all contacts for a user
+- `by_owner_contactHash`: Find specific contact by hash
+- `by_matchedUserId`: Find all contacts that match a user
+
+### User Phone Hash
+
+```typescript
+users: {
+  phone?: string,          // Verified phone number
+  phoneHash?: string,      // Hashed phone for matching
+  // ... other fields
+}
+```
+
+**Index:**
+- `by_phoneHash`: Find user by phone hash
+
+## Syncing Contacts
+
+### Sync Contact Snapshot
+
+Replace the user's entire contact list with a new snapshot.
+
+```typescript
+import { useAction } from "convex/react";
+import { api } from "@/convex/_generated/api";
+
+const syncContacts = useAction(api.contacts.syncSnapshot);
+
+const result = await syncContacts({
+  entries: [
+    {
+      sourceRecordId: "contact-123",  // Optional: client contact ID
+      displayName: "Jane Doe",
+      phone: "+1 (555) 123-4567"
+    },
+    {
+      displayName: "John Smith",
+      phone: "+44 20 1234 5678"
+    },
+    // ... up to 2000 contacts
+  ]
+});
+
+// Returns:
+// {
+//   totalCount: 150,        // Total contacts synced
+//   matchedCount: 12,       // Contacts using the app
+//   inviteCount: 138,       // Contacts not using the app
+//   invitedCount: 0,        // Contacts already invited (reset on sync)
+//   syncedAt: 1234567890
+// }
+```
+
+<ParamField path="entries" type="SyncEntry[]" required>
+  Array of contacts to sync (max 2000)
+</ParamField>
+
+<ParamField path="entries[].phone" type="string" required>
+  Phone number in any format (will be normalized)
+</ParamField>
+
+<ParamField path="entries[].displayName" type="string">
+  Contact's name from address book (defaults to "Unknown contact")
+</ParamField>
+
+<ParamField path="entries[].sourceRecordId" type="string">
+  Client-side identifier for this contact (optional)
+</ParamField>
+
+**Rate Limit:** 6 syncs per 10 minutes
+
+**Behavior:**
+1. Normalizes and hashes all phone numbers
+2. Deduplicates contacts by hash
+3. Matches hashes against registered users
+4. Deletes existing sync entries
+5. Creates new sync entries
+6. Excludes self-matches (user can't match their own number)
+
+<Note>
+  Syncing replaces the entire contact list. This resets the `invitedAt` timestamp for all contacts.
+</Note>
+
+## Querying Sync Status
+
+### Get Sync Status
+
+Get overall statistics about the user's contact sync.
+
+```typescript
+const status = useQuery(api.contacts.getStatus, {});
+
+// Returns:
+// {
+//   hasSynced: true,
+//   totalCount: 150,
+//   matchedCount: 12,
+//   inviteCount: 138,
+//   invitedCount: 5,
+//   lastSyncedAt: 1234567890
+// }
+```
+
+<ResponseField name="hasSynced" type="boolean">
+  Whether user has ever synced contacts
+</ResponseField>
+
+<ResponseField name="totalCount" type="number">
+  Total number of synced contacts
+</ResponseField>
+
+<ResponseField name="matchedCount" type="number">
+  Number of contacts using the app
+</ResponseField>
+
+<ResponseField name="inviteCount" type="number">
+  Number of contacts not using the app
+</ResponseField>
+
+<ResponseField name="invitedCount" type="number">
+  Number of contacts that have been invited
+</ResponseField>
+
+<ResponseField name="lastSyncedAt" type="number | null">
+  Timestamp of most recent sync
+</ResponseField>
+
+## Discovering Matches
+
+### Get Matched Users
+
+Get users who match the synced contacts.
+
+```typescript
+const matches = useQuery(api.contacts.getMatches, { limit: 12 });
+
+// Returns PersonPreview[] with:
+// {
+//   user: PublicUser,
+//   avatarUrl: string | null,
+//   isFollowing: boolean,
+//   mutualFollows: number,
+//   commonShows: number
+// }
+```
+
+<ParamField path="limit" type="number">
+  Maximum results (default: 12, max: 30)
+</ParamField>
+
+**Returns:**
+- Array of `PersonPreview` objects for matched users
+- Includes social context (mutual follows, common shows)
+- Shows current follow status
+- Deduplicated by user ID
+
+## Inviting Contacts
+
+### Get Invite Candidates
+
+Get contacts who are not using the app (potential invites).
+
+```typescript
+const candidates = useQuery(api.contacts.getInviteCandidates, { limit: 20 });
+
+// Returns:
+// [
+//   {
+//     entryId: Id<"contactSyncEntries">,
+//     sourceRecordId: "contact-123" | null,
+//     displayName: "Jane Doe",
+//     invitedAt: 1234567890 | null
+//   },
+//   // ...
+// ]
+```
+
+<ParamField path="limit" type="number">
+  Maximum results (default: 20, max: 50)
+</ParamField>
+
+### Search Invite Candidates
+
+Search for specific contacts to invite by name.
+
+```typescript
+const results = useQuery(api.contacts.searchInviteCandidates, {
+  text: "jane",
+  limit: 10
+});
+```
+
+<ParamField path="text" type="string" required>
+  Search query (minimum 2 characters)
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Maximum results (default: 10, max: 30)
+</ParamField>
+
+### Send Invite
+
+Mark a contact as invited.
+
+```typescript
+const sendInvite = useMutation(api.contacts.sendInvite);
+
+await sendInvite({ entryId });
+
+// Returns: { success: true }
+```
+
+<ParamField path="entryId" type="Id<'contactSyncEntries'>" required>
+  The contact entry to mark as invited
+</ParamField>
+
+**Rate Limit:** 10 invites per hour
+
+**Behavior:**
+- Updates `invitedAt` timestamp
+- Fails if contact is already matched to a user
+- Fails if contact belongs to different user
+
+<Note>
+  This mutation only updates the database record. Your client needs to handle the actual invite mechanism (SMS, email, share sheet, etc.).
+</Note>
+
+## Managing Sync Data
+
+### Clear Sync Data
+
+Delete all synced contacts for the current user.
+
+```typescript
+const clearSync = useMutation(api.contacts.clearSync);
+
+await clearSync({});
+```
+
+**Use Cases:**
+- User requests data deletion
+- User wants to disconnect contact sync
+- Privacy settings changed
+
+## Internal Queries
+
+These functions are for internal use only.
+
+### Find Users by Phone Hashes
+
+```typescript
+const matches = await ctx.runQuery(internal.contacts.findUsersByPhoneHashes, {
+  hashes: ["hash1", "hash2", "hash3"]
+});
+
+// Returns:
+// [
+//   { hash: "hash1", userId: Id<"users"> },
+//   { hash: "hash3", userId: Id<"users"> }
+// ]
+```
+
+Returns only hashes that have matching users.
+
+### Replace Contact Snapshot
+
+Internal mutation to replace all contacts for a user.
+
+```typescript
+await ctx.runMutation(internal.contacts.replaceSnapshot, {
+  ownerId: userId,
+  syncedAt: Date.now(),
+  entries: processedEntries
+});
+```
+
+### Mark Contact Invited
+
+```typescript
+await ctx.runMutation(internal.contacts.markInvited, {
+  entryId: entry._id,
+  invitedAt: Date.now()
+});
+```
+
+## Privacy Best Practices
+
+### What to Store
+
+✅ **DO:**
+- Hash phone numbers before storage
+- Normalize phone numbers to E.164 format
+- Store display names from address book
+- Store optional client-side IDs for sync
+
+❌ **DON'T:**
+- Store raw phone numbers in `contactSyncEntries`
+- Log phone numbers in plain text
+- Expose phone hashes in public APIs
+- Share contact data between users
+
+### User Consent
+
+Before syncing contacts:
+1. Request appropriate permissions (iOS/Android)
+2. Explain what data is collected
+3. Explain how data is used (matching only)
+4. Provide option to clear synced data
+5. Document in privacy policy
+
+### Data Minimization
+
+```typescript
+// Only sync what's needed
+const entries = contacts.map(contact => ({
+  displayName: contact.displayName,
+  phone: contact.phoneNumbers[0]?.number,
+  // DON'T include: email, address, birthday, etc.
+}));
+```
+
+## Example: Contact Sync Flow
+
+```typescript
+import { useAction, useQuery, useMutation } from "convex/react";
+import { api } from "@/convex/_generated/api";
+
+function ContactSyncScreen() {
+  const syncContacts = useAction(api.contacts.syncSnapshot);
+  const status = useQuery(api.contacts.getStatus);
+  const matches = useQuery(api.contacts.getMatches, { limit: 12 });
+  const candidates = useQuery(api.contacts.getInviteCandidates, { limit: 20 });
+  const sendInvite = useMutation(api.contacts.sendInvite);
+  
+  const handleSync = async () => {
+    // Request permission
+    const permission = await requestContactsPermission();
+    if (!permission) return;
+    
+    // Get contacts from device
+    const contacts = await getDeviceContacts();
+    
+    // Sync to backend
+    const result = await syncContacts({
+      entries: contacts.map(c => ({
+        sourceRecordId: c.id,
+        displayName: c.displayName,
+        phone: c.phoneNumber
+      }))
+    });
+    
+    console.log(`Found ${result.matchedCount} friends!`);
+  };
+  
+  return (
+    <div>
+      <h2>Find Friends</h2>
+      
+      {!status?.hasSynced ? (
+        <button onClick={handleSync}>Sync Contacts</button>
+      ) : (
+        <div>
+          <p>{status.matchedCount} friends found</p>
+          
+          <h3>On the App</h3>
+          {matches?.map(match => (
+            <UserCard key={match.user._id} {...match} />
+          ))}
+          
+          <h3>Invite Friends</h3>
+          {candidates?.map(candidate => (
+            <InviteCard
+              key={candidate.entryId}
+              {...candidate}
+              onInvite={() => sendInvite({ entryId: candidate.entryId })}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+```
+
+## Limitations
+
+- **Contact Limit:** Max 2000 contacts per sync
+- **Sync Rate Limit:** 6 syncs per 10 minutes
+- **Invite Rate Limit:** 10 invites per hour
+- **Match Limit:** First 500 followers for feed distribution
+- **Phone Only:** Email matching not implemented
+- **No Incremental Sync:** Full snapshot replacement only

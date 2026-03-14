@@ -1,0 +1,328 @@
+---
+title: "Follows"
+description: "Follow and unfollow users, query followers and following relationships"
+---
+
+## Overview
+
+The follows system manages user-to-user following relationships. When a user follows another, they receive that user's activity in their feed.
+
+## Data Model
+
+Follows are stored in the `follows` table:
+
+```typescript
+follows: {
+  followerId: Id<"users">,    // User who is following
+  followeeId: Id<"users">,    // User being followed
+  createdAt: number
+}
+```
+
+**Indexes:**
+- `by_follower_createdAt`: Query all users that a user follows
+- `by_followee_createdAt`: Query all followers of a user
+- `by_pair`: Check if a specific follow relationship exists
+
+## Following Users
+
+### Follow a User
+
+Create a new follow relationship.
+
+```typescript
+import { api } from "@/convex/_generated/api";
+import { useMutation } from "convex/react";
+
+const follow = useMutation(api.follows.follow);
+
+await follow({ userIdToFollow: userId });
+```
+
+<ParamField path="userIdToFollow" type="Id<'users'>" required>
+  The user to follow
+</ParamField>
+
+<ResponseField name="followId" type="Id<'follows'>">
+  The ID of the follow relationship
+</ResponseField>
+
+**Behavior:**
+- Users cannot follow themselves
+- If already following, returns existing follow ID
+- Updates follower/following counts on both users
+
+**Rate Limit:** 30 follow actions per minute
+
+**Side Effects:**
+1. Increments `countsFollowing` on the follower
+2. Increments `countsFollowers` on the followee
+
+### Unfollow a User
+
+Remove an existing follow relationship.
+
+```typescript
+const unfollow = useMutation(api.follows.unfollow);
+
+await unfollow({ userIdToUnfollow: userId });
+```
+
+<ParamField path="userIdToUnfollow" type="Id<'users'>" required>
+  The user to unfollow
+</ParamField>
+
+**Side Effects:**
+1. Decrements `countsFollowing` on the follower
+2. Decrements `countsFollowers` on the followee
+
+## Querying Relationships
+
+### Check Following Status
+
+Check if the current user follows a specific user.
+
+```typescript
+import { useQuery } from "convex/react";
+
+const isFollowing = useQuery(api.follows.isFollowing, { userId });
+
+// Returns: boolean
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The user to check
+</ParamField>
+
+<ResponseField name="isFollowing" type="boolean">
+  True if the current user follows the specified user
+</ResponseField>
+
+<Note>
+  Always returns `false` when checking if a user follows themselves.
+</Note>
+
+## Listing Relationships
+
+### List Followers
+
+Get basic follow records for a user's followers.
+
+```typescript
+const followers = useQuery(api.follows.listFollowers, {
+  userId,
+  limit: 50
+});
+
+// Returns array of Follow objects
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The user whose followers to retrieve
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Maximum number of results (default: 50, max: 100)
+</ParamField>
+
+### List Following
+
+Get basic follow records for users that a user follows.
+
+```typescript
+const following = useQuery(api.follows.listFollowing, {
+  userId,
+  limit: 50
+});
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The user whose following list to retrieve
+</ParamField>
+
+<ParamField path="limit" type="number">
+  Maximum number of results (default: 50, max: 100)
+</ParamField>
+
+## Detailed Listings with User Previews
+
+### List Followers with Details
+
+Get paginated followers with full user preview information.
+
+```typescript
+import { usePaginatedQuery } from "convex/react";
+
+const { results, status, loadMore } = usePaginatedQuery(
+  api.follows.listFollowersDetailed,
+  { userId },
+  { initialNumItems: 20 }
+);
+
+// Each result is a PersonPreview with:
+// {
+//   user: PublicUser,
+//   avatarUrl: string | null,
+//   isFollowing: boolean,
+//   mutualFollows: number,
+//   commonShows: number
+// }
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The user whose followers to retrieve
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Convex pagination options
+</ParamField>
+
+**Returns:**
+- Paginated list of `PersonPreview` objects
+- Includes social context (mutual follows, common shows)
+- Shows whether viewer follows each person
+
+### List Following with Details
+
+Get paginated following list with full user preview information.
+
+```typescript
+const { results, status, loadMore } = usePaginatedQuery(
+  api.follows.listFollowingDetailed,
+  { userId },
+  { initialNumItems: 20 }
+);
+```
+
+<ParamField path="userId" type="Id<'users'>" required>
+  The user whose following list to retrieve
+</ParamField>
+
+<ParamField path="paginationOpts" type="PaginationOptions" required>
+  Convex pagination options
+</ParamField>
+
+## Internal Queries
+
+### Get Followee IDs
+
+Internal query to retrieve all user IDs that a user follows.
+
+```typescript
+// Internal use only
+const followeeIds = await ctx.runQuery(internal.follows.getFolloweeIds, {
+  userId
+});
+
+// Returns: Id<"users">[]
+```
+
+Used for:
+- Feed generation
+- Building social graphs
+- Recommendation algorithms
+
+## Optimistic Updates
+
+Implement optimistic UI updates for instant feedback:
+
+```typescript
+import { useOptimisticAction } from "convex/react";
+
+function FollowButton({ userId }: { userId: Id<"users"> }) {
+  const isFollowing = useQuery(api.follows.isFollowing, { userId });
+  const follow = useMutation(api.follows.follow);
+  const unfollow = useMutation(api.follows.unfollow);
+  
+  const handleToggle = async () => {
+    if (isFollowing) {
+      await unfollow({ userIdToUnfollow: userId });
+    } else {
+      await follow({ userIdToFollow: userId });
+    }
+  };
+  
+  return (
+    <button onClick={handleToggle}>
+      {isFollowing ? "Unfollow" : "Follow"}
+    </button>
+  );
+}
+```
+
+## Follow Count Synchronization
+
+Follow counts are stored denormalized on user documents for performance:
+
+```typescript
+users: {
+  countsFollowers: number,
+  countsFollowing: number,
+  // ... other fields
+}
+```
+
+Counts are automatically updated when:
+- A follow relationship is created
+- A follow relationship is deleted
+
+<Warning>
+  Counts use `Math.max(0, ...)` to prevent negative values from race conditions.
+</Warning>
+
+## Feed Integration
+
+When a user creates a show-level review:
+
+1. System queries all followers using `by_followee_createdAt` index
+2. Feed items are created for:
+   - The review author
+   - Up to 500 followers (sorted by follow creation time)
+3. Feed items contain references to the review and show
+
+See [Feed](/backend/feed) for more details on feed generation.
+
+## Best Practices
+
+### Rate Limiting
+
+The follow action has aggressive rate limiting (30/minute) to prevent:
+- Follow spam
+- Automated following
+- Abuse of the social system
+
+### Pagination
+
+For large follower/following lists:
+- Use detailed paginated queries for UI display
+- Use basic list queries for counts and quick checks
+- Default to 20 items per page for optimal performance
+
+### Caching Strategy
+
+```typescript
+// Cache following status for quick UI updates
+const followStatuses = useQuery(
+  api.follows.isFollowing,
+  userIds.map(id => ({ userId: id }))
+);
+```
+
+## Example: Follow Suggestions
+
+Build a "suggested users" feature using follower relationships:
+
+```typescript
+function SuggestedUsers() {
+  // Get users that your followers follow
+  const viewer = useQuery(api.users.viewer);
+  const following = useQuery(api.follows.listFollowing, {
+    userId: viewer?._id,
+    limit: 100
+  });
+  
+  // Then query their following lists
+  // Filter out users you already follow
+  // Rank by number of mutual connections
+}
+```
