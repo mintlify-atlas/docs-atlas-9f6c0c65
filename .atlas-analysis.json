@@ -1,0 +1,144 @@
+{
+  "projectType": "saas",
+  "projectName": "Plotlist",
+  "projectDescription": "A TV-first social tracking and discovery app built with Expo, React Native, and Convex",
+  "theme": "palm",
+  "primaryColor": "#7c7c7c",
+  "lightColor": "#090909",
+  "darkColor": "#c3c3c3",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/tracking",
+              "features/social",
+              "features/discovery",
+              "features/calendar",
+              "features/lists"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/client",
+              "architecture/backend",
+              "architecture/data-model"
+            ]
+          },
+          {
+            "group": "Development",
+            "pages": [
+              "development/setup",
+              "development/environment",
+              "development/convex",
+              "development/testing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Backend Reference",
+        "groups": [
+          {
+            "group": "Authentication",
+            "pages": [
+              "backend/auth",
+              "backend/phone-verification"
+            ]
+          },
+          {
+            "group": "Shows & Tracking",
+            "pages": [
+              "backend/shows",
+              "backend/watch-states",
+              "backend/episode-progress"
+            ]
+          },
+          {
+            "group": "Social",
+            "pages": [
+              "backend/reviews",
+              "backend/follows",
+              "backend/feed",
+              "backend/contacts"
+            ]
+          },
+          {
+            "group": "Recommendations",
+            "pages": [
+              "backend/embeddings",
+              "backend/taste-profiles",
+              "backend/similar-shows"
+            ]
+          },
+          {
+            "group": "Release Calendar",
+            "pages": [
+              "backend/release-calendar",
+              "backend/tmdb-integration"
+            ]
+          },
+          {
+            "group": "Content & Moderation",
+            "pages": [
+              "backend/lists",
+              "backend/likes-comments",
+              "backend/reports"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "TV show tracking across watchlist, watching, completed, and dropped states",
+    "Episode-level progress tracking and logging",
+    "Reviews and ratings for shows and individual episodes",
+    "Social following with personalized activity feeds",
+    "AI-powered recommendations using Gemini embeddings",
+    "Release calendar for upcoming episodes and premieres",
+    "Privacy-preserving contact sync with hashed phone numbers",
+    "Public and private curated show lists",
+    "Semantic TV search with natural language queries",
+    "Real-time updates powered by Convex"
+  ],
+  "publicApiSurface": [
+    "users.get",
+    "users.update",
+    "users.onboarding",
+    "shows.search",
+    "shows.getDetails",
+    "shows.importFromTMDB",
+    "watchStates.set",
+    "watchStates.list",
+    "watchLogs.create",
+    "episodeProgress.mark",
+    "reviews.create",
+    "reviews.update",
+    "reviews.delete",
+    "follows.follow",
+    "follows.unfollow",
+    "feed.list",
+    "contacts.sync",
+    "lists.create",
+    "lists.addShow",
+    "embeddings.generateRecommendations",
+    "embeddings.findSimilarShows",
+    "releaseCalendar.getUpcoming",
+    "reports.create",
+    "reports.resolve"
+  ]
+}
